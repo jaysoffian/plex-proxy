@@ -1,0 +1,6 @@
+/scratch/
+/plexproxy
+/plexproxy-linux-*
+/tokens.txt
+*.pem
+__pycache__/

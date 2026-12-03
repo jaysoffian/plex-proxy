@@ -1,0 +1,65 @@
+package main
+
+import "strings"
+
+// documentedPrefixes are the path prefixes of Plex's published Media Server
+// API (reference version 1.2.5, https://developer.plex.tv/pms/). Legacy
+// surfaces that reference omits, such as /player, /system and /:/plugins, are
+// where remotely exploitable flaws have clustered, and playback does not need
+// them.
+var documentedPrefixes = []string{
+	"/:/eventsource",
+	"/:/prefs",
+	"/:/rate",
+	"/:/scrobble",
+	"/:/settings",
+	"/:/timeline",
+	"/:/unscrobble",
+	"/:/websocket",
+	"/activities",
+	"/butler",
+	"/downloadQueue",
+	"/hubs",
+	"/identity",
+	"/library",
+	"/livetv",
+	"/log",
+	"/media",
+	"/music/:/transcode",
+	"/myplex",
+	"/photo/:/transcode",
+	"/playQueues",
+	"/playlists",
+	"/security",
+	"/services/ultrablur",
+	"/status",
+	"/updater",
+	"/video/:/transcode",
+}
+
+// observedPrefixes are undocumented paths that real clients were seen to need.
+// If a client refuses to play, check for a rejected path with:
+//
+//	$ grep 'reason=invalid_path' /var/log/plexproxy/access.log |
+//	  sed 's/.*path=//; s/ status=.*//' | sort | uniq -c | sort -rn
+var observedPrefixes = []string{
+	"/:/websockets", // the notification socket as Plex Web and Infuse request it
+}
+
+func hasPathPrefix(path string, prefixes []string) bool {
+	for _, prefix := range prefixes {
+		if path == prefix || strings.HasPrefix(path, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// knownPath reports whether a request path belongs to the documented API or
+// to the short list of extras clients need.
+func knownPath(path string) bool {
+	return path == "/" ||
+		hasPathPrefix(path, documentedPrefixes) ||
+		hasPathPrefix(path, observedPrefixes) ||
+		strings.HasPrefix(path, "/tv.plex.providers.epg.") // per-device guide providers
+}

@@ -1,0 +1,30 @@
+#!/sbin/openrc-run
+# shellcheck disable=SC2034 # These variables are consumed by openrc-run.
+
+description="Plex authentication gateway"
+
+command="/usr/local/bin/plexproxy"
+# Starts as root: it reads Plex's server credential to keep the token list
+# current, and runs the proxy itself as the plexproxy user.
+command_args="
+    -user plexproxy
+    -preferences '/config/Library/Application Support/Plex Media Server/Preferences.xml'
+    -listen :32443
+    -upstream http://127.0.0.1:32400
+    -cert /etc/plexproxy/fullchain.pem
+    -key /etc/plexproxy/privkey.pem
+    -tokens /etc/plexproxy/tokens.txt
+    -log-dir /var/log/plexproxy
+"
+command_background=true
+pidfile="/run/${RC_SVCNAME}.pid"
+
+depend() {
+	# "plex" is the PMS service. Needing it stops and restarts plexproxy with
+	# PMS, so plexproxy rechecks PMS and refetches its identity after upgrades.
+	need net plex
+}
+
+start_pre() {
+	checkpath --directory --owner root:root --mode 0750 /var/log/plexproxy
+}

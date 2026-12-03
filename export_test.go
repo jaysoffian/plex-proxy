@@ -1,0 +1,204 @@
+package main
+
+import (
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+func TestParseServerAccessTokens(t *testing.T) {
+	var xml strings.Builder
+	xml.WriteString("<tokens>")
+	for i := range 15 {
+		fmt.Fprintf(&xml, `<token token="owner-%d" type="device" owned="1" tokenDisabled="0" device="Plex Web" createdAt="1"/>`, i)
+	}
+	for i := range 6 {
+		fmt.Fprintf(&xml, `<token token="shared-%d" type="server" owned="0" createdAt="1"><invited id="1"/><sections><section key="1"/></sections></token>`, i)
+	}
+	xml.WriteString("</tokens>")
+	hashes, count, disabled, err := parseAccessTokens([]byte(xml.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != 21 || disabled != 0 || len(hashes) != 21 {
+		t.Fatalf("count=%d disabled=%d hashes=%d", count, disabled, len(hashes))
+	}
+	for i := range 15 {
+		if hashes[sha256.Sum256([]byte(fmt.Sprintf("owner-%d", i)))] != "owner" {
+			t.Errorf("missing owner %d", i)
+		}
+	}
+	for i := range 6 {
+		if hashes[sha256.Sum256([]byte(fmt.Sprintf("shared-%d", i)))] != "shared" {
+			t.Errorf("missing shared user %d", i)
+		}
+	}
+}
+
+func TestDisabledAndDuplicateAccessTokens(t *testing.T) {
+	data := []byte(`<tokens>
+        <token token="browser" owned="true" tokenDisabled="false"/>
+        <token token="browser" owned="1"/>
+        <token token="revoked" owned="1" tokenDisabled="true"/>
+        <token token="disabled" owned="1" tokenDisabled="1"/>
+    </tokens>`)
+	hashes, count, disabled, err := parseAccessTokens(data)
+	if err != nil || count != 4 || disabled != 2 || len(hashes) != 1 {
+		t.Fatalf("hashes=%v count=%d disabled=%d err=%v", hashes, count, disabled, err)
+	}
+	if hashes[sha256.Sum256([]byte("browser"))] != "owner" {
+		t.Fatal("missing enabled browser token")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return f(request)
+}
+
+func mockAccessTokens(t *testing.T, data string, status int) {
+	t.Helper()
+	original := http.DefaultTransport
+	http.DefaultTransport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if request.URL.Host != "plex.tv" || request.URL.Path != "/api/v2/server/access_tokens" || request.URL.Query().Get("auth_token") != "server-secret" {
+			t.Error("incorrect server access-token request")
+		}
+		if request.Header.Get("Accept") != "application/xml" {
+			t.Error("missing XML request header")
+		}
+		return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(data))}, nil
+	})
+	t.Cleanup(func() { http.DefaultTransport = original })
+}
+
+func testPreferences(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "Preferences.xml")
+	if err := os.WriteFile(path, []byte(`<Preferences PlexOnlineToken="server-secret"/>`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestExportTokens(t *testing.T) {
+	mockAccessTokens(t, `<tokens><token token="browser-secret" owned="1"/><token token="family-secret" owned="0"><invited id="1"/></token></tokens>`, 200)
+	outputPath := filepath.Join(t.TempDir(), "tokens.txt")
+	if err := exportTokens(testPreferences(t), outputPath, tokenFileOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	hashes, err := loadTokens(outputPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hashes) != 2 || hashes[sha256.Sum256([]byte("browser-secret"))] != "owner" || hashes[sha256.Sum256([]byte("family-secret"))] != "shared" {
+		t.Fatal("exported hashes cannot be classified correctly by the proxy")
+	}
+	data, err := os.ReadFile(outputPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"server-secret", "browser-secret", "family-secret"} {
+		if strings.Contains(string(data), secret) {
+			t.Error("export exposed a raw credential")
+		}
+	}
+	info, err := os.Stat(outputPath)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("unexpected file permissions: %v, %v", info, err)
+	}
+	// With an owner and mode, as run -user sets them.
+	mode := os.FileMode(0640)
+	if err := exportTokens(testPreferences(t), outputPath, tokenFileOptions{uid: os.Geteuid(), gid: os.Getegid(), chown: true, mode: &mode}); err != nil {
+		t.Fatal(err)
+	}
+	info, err = os.Stat(outputPath)
+	stat := info.Sys().(*syscall.Stat_t)
+	if err != nil || info.Mode().Perm() != 0640 || int(stat.Uid) != os.Geteuid() || int(stat.Gid) != os.Getegid() {
+		t.Fatalf("unexpected output metadata: mode=%o uid=%d gid=%d", info.Mode().Perm(), stat.Uid, stat.Gid)
+	}
+}
+
+func TestExportAllClientTokensDisabled(t *testing.T) {
+	store := testTokenStore(t)
+	grants := newSessionGrants()
+	token := sha256.Sum256([]byte("owner-secret"))
+	finish, ok := grants.reserve(testSession, token, "peer", "video")
+	if !ok {
+		t.Fatal("could not reserve playback grant")
+	}
+	finish(true)
+	if !grants.allowed(testSession, "peer", "video", store.tokens()) {
+		t.Fatal("expected active playback grant")
+	}
+
+	mockAccessTokens(t, `<tokens><token token="owner-secret" owned="1" tokenDisabled="1"/><token token="shared-secret" tokenDisabled="true"/></tokens>`, http.StatusOK)
+	if err := exportTokens(testPreferences(t), store.path, tokenFileOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := store.reload(); !changed || err != nil {
+		t.Fatalf("reload changed=%t err=%v", changed, err)
+	}
+	if len(store.tokens()) != 0 {
+		t.Fatal("disabled client tokens still cached")
+	}
+	if reason := grants.denial(testSession, "peer", "video", store.tokens()); reason != "grant_token_revoked" {
+		t.Fatalf("grant denial = %q", reason)
+	}
+}
+
+func TestInvalidExportPreservesExistingFile(t *testing.T) {
+	for _, data := range []string{
+		`not XML`,
+		`<tokens/>`,
+		`<MediaContainer><Device token="secret"/></MediaContainer>`,
+		`<tokens><token owned="1"/></tokens>`,
+		`<tokens><token token="secret"/></tokens>`,
+		`<tokens><token token="secret" owned="0"/></tokens>`,
+		`<tokens><token token="secret" owned="1" tokenDisabled="maybe"/></tokens>`,
+		`<tokens><token token="secret" owned="1"/><token token="secret"><invited/></token></tokens>`,
+	} {
+		t.Run(data, func(t *testing.T) {
+			mockAccessTokens(t, data, 200)
+			path := filepath.Join(t.TempDir(), "tokens.txt")
+			if err := os.WriteFile(path, []byte("previous hashes\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			err := exportTokens(testPreferences(t), path, tokenFileOptions{})
+			if err == nil {
+				t.Fatal("expected export to fail")
+			}
+			if strings.Contains(err.Error(), "secret") {
+				t.Fatal("error exposed a credential")
+			}
+			contents, readErr := os.ReadFile(path)
+			if readErr != nil || string(contents) != "previous hashes\n" {
+				t.Fatalf("previous file changed: %q, %v", contents, readErr)
+			}
+		})
+	}
+}
+
+func TestFetchErrorsHideCredentialURLs(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("https://example/?auth_token=server-secret")
+	})}
+	_, err := fetchAccessTokens(client, accessTokenEndpoint, "server-secret")
+	if err == nil || strings.Contains(err.Error(), "server-secret") {
+		t.Fatalf("unsafe request error: %v", err)
+	}
+	client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader("server-secret"))}, nil
+	})
+	_, err = fetchAccessTokens(client, accessTokenEndpoint, "server-secret")
+	if err == nil || !strings.Contains(err.Error(), "403") || strings.Contains(err.Error(), "server-secret") {
+		t.Fatalf("unsafe HTTP status error: %v", err)
+	}
+}
