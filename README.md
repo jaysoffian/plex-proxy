@@ -13,7 +13,7 @@ The proxy runs as three processes in order to separate privileges:
    1. First, to fetch client tokens from `plex.tv`. Their hashes are returned to the supervisor.
    2. Second, to read your server's custom certificate file (`*.pfx`). It is returned to the supervisor in PEM format.
 
-   Both tasks require reading Plex's `Preferences.xml`, the first to read your server credential (`PlexOnlineToken`), the second to get the path and password of the custom certificate. The supervisor runs the fetcher as the same UID that owns the `Preferences.xml` file. It stores the token hashes and certificate returned to it under the `-run-dir <dir>` as `tokens.txt` and `certificate.pem` files, where they are able to be read by the proxy process.
+   Both tasks require reading Plex's `Preferences.xml`, the first to read your server credential (`PlexOnlineToken`), the second to get the path and password of the custom certificate. The supervisor runs the fetcher as the same UID that owns the `Preferences.xml` file and stores the token hashes and certificate returned to it under the `-run-dir <dir>` as `tokens.txt` and `certificate.pem` files, where they are able to be read by the proxy process.
    
 3. Proxy. This process performs the actual request validation and proxying. The supervisor runs this process as the specified `-user <user>`. This process needs only to read the TLS and token files. It does not hold (and should not be able to access) the PMS server credential.
 
