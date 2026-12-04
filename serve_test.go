@@ -27,29 +27,43 @@ import (
 	"time"
 )
 
-func writeTestCertificate(t *testing.T) (certPath, keyPath string) {
+// testCertificate makes a self-signed certificate for 127.0.0.1.
+func testCertificate(t *testing.T) (*ecdsa.PrivateKey, *x509.Certificate) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	template := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}}
-	certificate, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	encoded, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)
 	}
+	certificate, err := x509.ParseCertificate(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key, certificate
+}
+
+// testCertificatePEM is a new key and certificate as the supervisor writes them.
+func testCertificatePEM(t *testing.T) []byte {
+	t.Helper()
+	key, certificate := testCertificate(t)
 	encodedKey, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	directory := t.TempDir()
-	certPath, keyPath = filepath.Join(directory, "cert.pem"), filepath.Join(directory, "key.pem")
-	for path, block := range map[string]*pem.Block{certPath: {Type: "CERTIFICATE", Bytes: certificate}, keyPath: {Type: "PRIVATE KEY", Bytes: encodedKey}} {
-		if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	return append(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: encodedKey}), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Raw})...)
+}
+
+func writeTestCertificate(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), certificateFileName)
+	if err := os.WriteFile(path, testCertificatePEM(t), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	return certPath, keyPath
+	return path
 }
 
 func freeAddress(t *testing.T) string {
@@ -81,11 +95,11 @@ func TestServeProxyLifecycle(t *testing.T) {
 	defer upstream.Close()
 	target, _ := url.Parse(upstream.URL)
 	tokenPath := filepath.Join(t.TempDir(), "tokens.txt")
-	if err := writeTokenHashes(tokenPath, tokenSet{sha256.Sum256([]byte("owner-secret")): classOwner}, tokenFileOptions{}); err != nil {
+	if err := writeTokenHashes(tokenPath, tokenSet{sha256.Sum256([]byte("owner-secret")): classOwner}, fileOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	options := proxyOptions{listen: freeAddress(t), upstream: target, tokenFile: tokenPath, headerTimeout: time.Second}
-	options.cert, options.key = writeTestCertificate(t)
+	options.certificate = writeTestCertificate(t)
 	var logs syncBuffer
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -155,7 +169,7 @@ func TestServeProxyRefusesAnOpenPlex(t *testing.T) {
 	defer upstream.Close()
 	target, _ := url.Parse(upstream.URL)
 	tokenPath := filepath.Join(t.TempDir(), "tokens.txt")
-	if err := writeTokenHashes(tokenPath, tokenSet{sha256.Sum256([]byte("owner-secret")): classOwner}, tokenFileOptions{}); err != nil {
+	if err := writeTokenHashes(tokenPath, tokenSet{sha256.Sum256([]byte("owner-secret")): classOwner}, fileOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	options := proxyOptions{listen: freeAddress(t), upstream: target, tokenFile: tokenPath, headerTimeout: time.Second}

@@ -173,7 +173,7 @@ func TestRevokedTokenInvalidatesSessionWithoutRestart(t *testing.T) {
 	gate, calls := accessHarness(t)
 	base := "/video/:/transcode/universal/"
 	gateRequest(gate, "GET", base+"start.m3u8?session="+testSession, "shared-secret", "203.0.113.1")
-	if err := writeTokenHashes(gate.tokens.path, tokenSet{sha256.Sum256([]byte("owner-secret")): "owner"}, tokenFileOptions{}); err != nil {
+	if err := writeTokenHashes(gate.tokens.path, tokenSet{sha256.Sum256([]byte("owner-secret")): "owner"}, fileOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := gate.tokens.reload(); err != nil {

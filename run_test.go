@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +24,15 @@ func TestHelperProcess(t *testing.T) {
 		os.Exit(3)
 	case "fetched":
 		fmt.Printf("owner %x\nshared %x\n", sha256.Sum256([]byte("a")), sha256.Sum256([]byte("b")))
+		os.Exit(0)
+	case "fetched-certificate":
+		os.Stdout.Write(testCertificatePEM(t))
+		os.Exit(0)
+	case "fetched-mismatch":
+		// One certificate's key with another's certificate.
+		key, _, _ := bytes.Cut(testCertificatePEM(t), []byte("-----BEGIN CERTIFICATE"))
+		_, certificate, _ := bytes.Cut(testCertificatePEM(t), []byte("-----BEGIN CERTIFICATE"))
+		os.Stdout.Write(append(append(key, "-----BEGIN CERTIFICATE"...), certificate...))
 		os.Exit(0)
 	case "fetch-failed":
 		fmt.Fprintln(os.Stderr, "server access-token request failed: HTTP 503\nsecond line")
@@ -50,6 +60,11 @@ func helperChild(behaviour string) *exec.Cmd {
 	return child
 }
 
+// tokenFileOnly is the token list as supervise is given it.
+func tokenFileOnly(path string, export func() error) []*refreshedFile {
+	return []*refreshedFile{{name: "token", kept: "list", path: path, export: export}}
+}
+
 func TestSuperviseStartsTheProxyOnlyOnceTokensExist(t *testing.T) {
 	tokenFile := filepath.Join(t.TempDir(), "tokens.txt")
 	var exports atomic.Int64
@@ -60,12 +75,35 @@ func TestSuperviseStartsTheProxyOnlyOnceTokensExist(t *testing.T) {
 		return os.WriteFile(tokenFile, nil, 0600)
 	}
 	var logs bytes.Buffer
-	err := supervise(t.Context(), export, 10*time.Millisecond, tokenFile, helperChild("exit"), testLogger(&logs))
+	err := supervise(t.Context(), tokenFileOnly(tokenFile, export), 10*time.Millisecond, helperChild("exit"), testLogger(&logs))
 	if err == nil || !strings.Contains(err.Error(), "the proxy exited") {
 		t.Fatalf("a proxy that exits must end run with an error: %v", err)
 	}
 	// Two failures for the same reason are reported once, then the recovery.
 	if exports.Load() < 3 || strings.Count(logs.String(), `msg="token refresh failed; keeping the current list" error="plex.tv unreachable"`) != 1 || strings.Count(logs.String(), `msg="token refresh recovered"`) != 1 {
+		t.Fatalf("exports=%d logs=%q", exports.Load(), &logs)
+	}
+}
+
+func TestSuperviseWaitsForEveryFile(t *testing.T) {
+	directory := t.TempDir()
+	tokenFile, certificateFile := filepath.Join(directory, "tokens.txt"), filepath.Join(directory, certificateFileName)
+	var exports atomic.Int64
+	files := []*refreshedFile{
+		{name: "token", kept: "list", path: tokenFile, export: func() error { return os.WriteFile(tokenFile, nil, 0600) }},
+		{name: "certificate", kept: "certificate", path: certificateFile, export: func() error {
+			if exports.Add(1) < 3 {
+				return errors.New("no certificate yet")
+			}
+			return os.WriteFile(certificateFile, nil, 0600)
+		}},
+	}
+	var logs bytes.Buffer
+	err := supervise(t.Context(), files, 10*time.Millisecond, helperChild("exit"), testLogger(&logs))
+	if err == nil || !strings.Contains(err.Error(), "the proxy exited") {
+		t.Fatalf("the proxy was not started: %v", err)
+	}
+	if exports.Load() < 3 || strings.Count(logs.String(), `msg="certificate refresh failed; keeping the current certificate" error="no certificate yet"`) != 1 || strings.Count(logs.String(), `msg="certificate refresh recovered"`) != 1 || strings.Contains(logs.String(), "token refresh") {
 		t.Fatalf("exports=%d logs=%q", exports.Load(), &logs)
 	}
 }
@@ -78,7 +116,7 @@ func TestSuperviseStopsTheProxyAndKeepsRefreshing(t *testing.T) {
 	child := helperChild("serve")
 	result := make(chan error, 1)
 	go func() {
-		result <- supervise(ctx, export, 10*time.Millisecond, tokenFile, child, testLogger(io.Discard))
+		result <- supervise(ctx, tokenFileOnly(tokenFile, export), 10*time.Millisecond, child, testLogger(io.Discard))
 	}()
 	deadline := time.Now().Add(5 * time.Second)
 	for exports.Load() < 3 {
@@ -105,7 +143,7 @@ func TestSuperviseStopsBeforeTheProxyStarts(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	child := helperChild("exit")
-	err := supervise(ctx, func() error { return errors.New("no credential") }, time.Hour, filepath.Join(t.TempDir(), "missing"), child, testLogger(io.Discard))
+	err := supervise(ctx, tokenFileOnly(filepath.Join(t.TempDir(), "missing"), func() error { return errors.New("no credential") }), time.Hour, child, testLogger(io.Discard))
 	if err != nil || child.Process != nil {
 		t.Fatalf("err=%v started=%v", err, child.Process != nil)
 	}
@@ -135,6 +173,31 @@ func TestFetcherOutputIsAcceptedOnlyWhenCompleteAndValid(t *testing.T) {
 	defer cancel()
 	if _, err := fetch(ctx, "fetch-hung"); err == nil {
 		t.Fatal("a fetcher that hangs must fail the refresh")
+	}
+}
+
+func TestCertificateFetcherOutputIsAcceptedOnlyAsAMatchingPair(t *testing.T) {
+	fetch := func(behaviour string) ([]byte, error) {
+		return certificateFromChild(t.Context(), func(ctx context.Context) (*exec.Cmd, error) {
+			child := exec.CommandContext(ctx, os.Args[0], "-test.run=TestHelperProcess")
+			child.Env = append(os.Environ(), "PLEXPROXY_TEST_CHILD="+behaviour)
+			return child, nil
+		})
+	}
+	certificate, err := fetch("fetched-certificate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tls.X509KeyPair(certificate, certificate); err != nil {
+		t.Fatalf("fetched certificate: %v", err)
+	}
+	if _, err := fetch("fetch-failed"); err == nil || err.Error() != "certificate fetcher: server access-token request failed: HTTP 503" {
+		t.Fatalf("failed fetch: %v", err)
+	}
+	for _, behaviour := range []string{"fetched", "fetched-mismatch", "fetch-flood", "exit"} {
+		if certificate, err := fetch(behaviour); err == nil || certificate != nil {
+			t.Errorf("%s: accepted, err=%v", behaviour, err)
+		}
 	}
 }
 

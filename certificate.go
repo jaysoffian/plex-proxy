@@ -12,23 +12,27 @@ import (
 // certificate on disk.
 const certificateCheckInterval = time.Minute
 
-// reloadingCertificate serves the certificate in two files and picks up a
-// renewal without a restart. A pair that does not load, such as one caught
-// halfway through being replaced, leaves the current certificate in use.
-type reloadingCertificate struct {
-	certPath, keyPath string
-	logger            *slog.Logger
-	now               func() time.Time
+// certificateFileName is the file, beside the token file, that the supervisor
+// keeps current with Plex's certificate.
+const certificateFileName = "certificate.pem"
 
-	mu                sync.Mutex
-	current           *tls.Certificate
-	certInfo, keyInfo os.FileInfo
-	checked           time.Time
-	failing           bool
+// reloadingCertificate serves the key and certificate chain in one PEM file
+// and picks up a renewal without a restart. A file that does not load leaves
+// the current certificate in use.
+type reloadingCertificate struct {
+	path   string
+	logger *slog.Logger
+	now    func() time.Time
+
+	mu      sync.Mutex
+	current *tls.Certificate
+	info    os.FileInfo
+	checked time.Time
+	failing bool
 }
 
-func loadCertificate(certPath, keyPath string, logger *slog.Logger) (*reloadingCertificate, error) {
-	c := &reloadingCertificate{certPath: certPath, keyPath: keyPath, logger: logger, now: time.Now}
+func loadCertificate(path string, logger *slog.Logger) (*reloadingCertificate, error) {
+	c := &reloadingCertificate{path: path, logger: logger, now: time.Now}
 	if err := c.load(); err != nil {
 		return nil, err
 	}
@@ -37,23 +41,19 @@ func loadCertificate(certPath, keyPath string, logger *slog.Logger) (*reloadingC
 }
 
 func (c *reloadingCertificate) load() error {
-	certInfo, err := os.Stat(c.certPath)
+	info, err := os.Stat(c.path)
 	if err != nil {
 		return err
 	}
-	keyInfo, err := os.Stat(c.keyPath)
-	if err != nil {
-		return err
-	}
-	if c.current != nil && unchanged(certInfo, c.certInfo) && unchanged(keyInfo, c.keyInfo) {
+	if c.current != nil && unchanged(info, c.info) {
 		return nil
 	}
-	pair, err := tls.LoadX509KeyPair(c.certPath, c.keyPath)
+	pair, err := tls.LoadX509KeyPair(c.path, c.path)
 	if err != nil {
 		return err
 	}
 	reloaded := c.current != nil
-	c.current, c.certInfo, c.keyInfo = &pair, certInfo, keyInfo
+	c.current, c.info = &pair, info
 	if reloaded {
 		c.logger.Info("certificate reloaded")
 	}

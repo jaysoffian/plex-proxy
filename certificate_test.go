@@ -9,9 +9,9 @@ import (
 )
 
 func TestCertificateReloadsAfterRenewal(t *testing.T) {
-	certPath, keyPath := writeTestCertificate(t)
+	path := writeTestCertificate(t)
 	var logs bytes.Buffer
-	certificate, err := loadCertificate(certPath, keyPath, testLogger(&logs))
+	certificate, err := loadCertificate(path, testLogger(&logs))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -19,40 +19,35 @@ func TestCertificateReloadsAfterRenewal(t *testing.T) {
 	certificate.now = func() time.Time { return now }
 	first, _ := certificate.get(nil)
 
-	renewedCert, renewedKey := writeTestCertificate(t)
-	replace := func(from, to string) {
+	replace := func(data []byte) {
 		t.Helper()
-		data, err := os.ReadFile(from)
-		if err != nil {
-			t.Fatal(err)
-		}
-		temporary := to + ".new"
-		if err := os.WriteFile(temporary, data, 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(temporary, to); err != nil {
+		if err := replaceFile(path, data, fileOptions{}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// Only the certificate has been replaced: the pair does not match yet.
-	replace(renewedCert, certPath)
+	replace([]byte("not a certificate"))
 	if again, _ := certificate.get(nil); again != first {
-		t.Fatal("files were reread before the check interval")
+		t.Fatal("the file was reread before the check interval")
 	}
-	now = now.Add(certificateCheckInterval)
-	if again, err := certificate.get(nil); err != nil || again != first {
-		t.Fatalf("a mismatched pair replaced the working certificate: %v", err)
+	for range 2 {
+		now = now.Add(certificateCheckInterval)
+		if again, err := certificate.get(nil); err != nil || again != first {
+			t.Fatalf("an unusable file replaced the working certificate: %v", err)
+		}
 	}
 	if strings.Count(logs.String(), "certificate reload failed") != 1 {
 		t.Fatalf("logs: %s", &logs)
 	}
-	replace(renewedKey, keyPath)
+	replace(testCertificatePEM(t))
 	now = now.Add(certificateCheckInterval)
 	renewed, err := certificate.get(nil)
 	if err != nil || renewed == first || !strings.Contains(logs.String(), "certificate reloaded") {
-		t.Fatalf("renewed pair was not loaded: %v %s", err, &logs)
+		t.Fatalf("renewed certificate was not loaded: %v %s", err, &logs)
 	}
-	if _, err := loadCertificate(certPath, keyPath+".missing", testLogger(&logs)); err == nil {
-		t.Fatal("startup accepted a missing key")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadCertificate(path, testLogger(&logs)); err == nil {
+		t.Fatal("startup accepted a missing certificate")
 	}
 }

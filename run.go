@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -17,30 +18,30 @@ import (
 )
 
 // proxyAccount resolves -user into the credential the proxy runs with and the
-// token file's ownership: this process's user, the proxy user's group, and
-// readable by that group only.
-func proxyAccount(name string) (*syscall.Credential, tokenFileOptions, error) {
+// ownership of the files written for it: this process's user, the proxy
+// user's group, and readable by that group only.
+func proxyAccount(name string) (*syscall.Credential, fileOptions, error) {
 	if name == "" {
 		if os.Geteuid() == 0 {
-			return nil, tokenFileOptions{}, errors.New("-user is required when started as root")
+			return nil, fileOptions{}, errors.New("-user is required when started as root")
 		}
-		return nil, tokenFileOptions{}, nil
+		return nil, fileOptions{}, nil
 	}
 	account, err := user.Lookup(name)
 	if err != nil {
-		return nil, tokenFileOptions{}, fmt.Errorf("-user: %w", err)
+		return nil, fileOptions{}, fmt.Errorf("-user: %w", err)
 	}
 	uid, uidErr := strconv.ParseUint(account.Uid, 10, 32)
 	gid, gidErr := strconv.ParseUint(account.Gid, 10, 32)
 	if uidErr != nil || gidErr != nil {
-		return nil, tokenFileOptions{}, fmt.Errorf("-user: %s has no numeric user and group ID", name)
+		return nil, fileOptions{}, fmt.Errorf("-user: %s has no numeric user and group ID", name)
 	}
 	if uid == 0 && os.Geteuid() == 0 {
-		return nil, tokenFileOptions{}, errors.New("-user must name an unprivileged user")
+		return nil, fileOptions{}, errors.New("-user must name an unprivileged user")
 	}
 	mode := os.FileMode(0o640)
 	credential := &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: []uint32{uint32(gid)}}
-	return credential, tokenFileOptions{uid: os.Geteuid(), gid: int(gid), chown: true, mode: &mode}, nil
+	return credential, fileOptions{uid: os.Geteuid(), gid: int(gid), chown: true, mode: &mode}, nil
 }
 
 // fetcherCredential is the user the fetcher runs as: the owner of
@@ -79,11 +80,11 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	return b.Buffer.Write(p)
 }
 
-// fetchFromChild runs a fetcher process and returns the token hashes it
-// printed. The fetcher is less trusted than this process: its output is
-// accepted only as a complete, valid token list from a run that succeeded,
-// and of its error output only the first line is kept, for the log.
-func fetchFromChild(ctx context.Context, newChild func(context.Context) (*exec.Cmd, error)) (tokenSet, error) {
+// runFetcher runs a fetcher process and returns what it printed. The fetcher
+// is less trusted than this process: its output is accepted only from a run
+// that succeeded, and of its error output only the first line is kept, for
+// the log.
+func runFetcher(ctx context.Context, newChild func(context.Context) (*exec.Cmd, error)) (*cappedBuffer, error) {
 	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
 	child, err := newChild(ctx)
@@ -97,13 +98,37 @@ func fetchFromChild(ctx context.Context, newChild func(context.Context) (*exec.C
 		if reason == "" {
 			reason = err.Error()
 		}
-		return nil, fmt.Errorf("token fetcher: %s", truncated(reason, 200))
+		return nil, errors.New(truncated(reason, 200))
+	}
+	return output, nil
+}
+
+// fetchFromChild returns the token hashes a fetcher printed, accepted only as
+// a complete, valid token list.
+func fetchFromChild(ctx context.Context, newChild func(context.Context) (*exec.Cmd, error)) (tokenSet, error) {
+	output, err := runFetcher(ctx, newChild)
+	if err != nil {
+		return nil, fmt.Errorf("token fetcher: %w", err)
 	}
 	tokens, err := parseTokens(output)
 	if err != nil {
 		return nil, fmt.Errorf("token fetcher: %w", err)
 	}
 	return tokens, nil
+}
+
+// certificateFromChild returns the PEM a fetcher printed, accepted only as a
+// private key with its matching certificate.
+func certificateFromChild(ctx context.Context, newChild func(context.Context) (*exec.Cmd, error)) ([]byte, error) {
+	output, err := runFetcher(ctx, newChild)
+	if err != nil {
+		return nil, fmt.Errorf("certificate fetcher: %w", err)
+	}
+	if _, err := tls.X509KeyPair(output.Bytes(), output.Bytes()); err != nil {
+		// The error can quote file contents; report only that it happened.
+		return nil, errors.New("certificate fetcher: not a matching key and certificate")
+	}
+	return output.Bytes(), nil
 }
 
 // staleReminder is how often a refresh that keeps failing is reported again.
@@ -114,39 +139,64 @@ const staleReminder = time.Hour
 // proxy itself allows open requests five seconds.
 const stopGrace = 15 * time.Second
 
-// supervise refreshes the token file every interval and runs child until it
-// exits or ctx ends. The child is started only once a token file exists,
-// since the proxy cannot start without one.
-func supervise(ctx context.Context, export func() error, interval time.Duration, tokenFile string, child *exec.Cmd, logger *slog.Logger) error {
+// refreshedFile is a file the supervisor keeps current for the proxy: name
+// and kept say what it holds ("token", "list"), and export rewrites it.
+type refreshedFile struct {
+	name, kept string
+	path       string
+	export     func() error
+
+	failure                string
+	failingSince, reported time.Time
+}
+
+// refresh runs export. It reports a failure once, then only when the reason
+// changes or every staleReminder, so an outage does not add a line every
+// interval.
+func (f *refreshedFile) refresh(logger *slog.Logger) {
+	err := f.export()
+	now := time.Now()
+	failed := f.name + " refresh failed; keeping the current " + f.kept
+	switch {
+	case err == nil && f.failure != "":
+		logger.Info(f.name + " refresh recovered")
+	case err == nil:
+	case f.failure == "":
+		f.failingSince, f.reported = now, now
+		logger.Warn(failed, "error", err)
+	case err.Error() != f.failure:
+		f.reported = now
+		logger.Warn(failed, "error", err)
+	case now.Sub(f.reported) >= staleReminder:
+		f.reported = now
+		logger.Warn(f.name+" refresh still failing; the "+f.kept+" is stale", "error", err, "since", f.failingSince.Format(time.RFC3339))
+	}
+	if f.failure = ""; err != nil {
+		f.failure = err.Error()
+	}
+}
+
+// supervise refreshes files every interval and runs child until it exits or
+// ctx ends. The child is started only once every file exists, since the proxy
+// cannot start without them.
+func supervise(ctx context.Context, files []*refreshedFile, interval time.Duration, child *exec.Cmd, logger *slog.Logger) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	// Report a failure once, then only when the reason changes or every
-	// staleReminder, so an outage does not add a line every interval.
-	failure := ""
-	var failingSince, reported time.Time
 	refresh := func() {
-		err := export()
-		now := time.Now()
-		switch {
-		case err == nil && failure != "":
-			logger.Info("token refresh recovered")
-		case err == nil:
-		case failure == "":
-			failingSince, reported = now, now
-			logger.Warn("token refresh failed; keeping the current list", "error", err)
-		case err.Error() != failure:
-			reported = now
-			logger.Warn("token refresh failed; keeping the current list", "error", err)
-		case now.Sub(reported) >= staleReminder:
-			reported = now
-			logger.Warn("token refresh still failing; the list is stale", "error", err, "since", failingSince.Format(time.RFC3339))
-		}
-		if failure = ""; err != nil {
-			failure = err.Error()
+		for _, file := range files {
+			file.refresh(logger)
 		}
 	}
+	ready := func() bool {
+		for _, file := range files {
+			if _, err := os.Stat(file.path); err != nil {
+				return false
+			}
+		}
+		return true
+	}
 	for refresh(); ; refresh() {
-		if _, err := os.Stat(tokenFile); err == nil {
+		if ready() {
 			break
 		}
 		select {

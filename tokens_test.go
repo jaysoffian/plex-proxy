@@ -15,7 +15,7 @@ func testTokenStore(t *testing.T) *tokenStore {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "tokens.txt")
 	hashes := tokenSet{sha256.Sum256([]byte("owner-secret")): "owner", sha256.Sum256([]byte("shared-secret")): "shared"}
-	if err := writeTokenHashes(path, hashes, tokenFileOptions{}); err != nil {
+	if err := writeTokenHashes(path, hashes, fileOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	store, err := openTokenStore(path)
@@ -29,7 +29,7 @@ func TestTokenReloadAtomicReplacement(t *testing.T) {
 	store := testTokenStore(t)
 	previous := store.current.Load()
 	next := tokenSet{sha256.Sum256([]byte("new-owner")): "owner", sha256.Sum256([]byte("new-shared")): "shared"}
-	if err := writeTokenHashes(store.path, next, tokenFileOptions{}); err != nil {
+	if err := writeTokenHashes(store.path, next, fileOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	// Same-length content with a restored timestamp must still reload on rename.
@@ -88,7 +88,7 @@ func TestAutomaticTokenReloadWithConcurrentReaders(t *testing.T) {
 	defer workers.Wait()
 	defer cancel()
 	digest := sha256.Sum256([]byte("fresh-token"))
-	if err := writeTokenHashes(store.path, tokenSet{digest: "shared"}, tokenFileOptions{}); err != nil {
+	if err := writeTokenHashes(store.path, tokenSet{digest: "shared"}, fileOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(2 * time.Second)

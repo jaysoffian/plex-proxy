@@ -8,14 +8,13 @@
 #
 # Before deploying, review plexproxy.initd in this checkout.
 #
-# On a fresh host, this script creates the `plexproxy` user and `/etc/plexproxy`
-# directory. Place your PMS `fullchain.pem` and `privkey.pem` TLS files there
-# with owner root:plexproxy and mode 0640. The certificate must be compatible
-# with the advertised PMS hostname.
+# On a fresh host, this script creates the `plexproxy` user. PMS must have a
+# custom certificate configured (Settings → Network); the proxy serves the
+# same one. The certificate must be compatible with the advertised PMS
+# hostname.
 #
 # Each run of this script installs the `plexproxy` binary and `plexproxy.initd`
-# script and enables the `plexproxy` service. When both TLS files exist, it
-# restarts the service and checks its status.
+# script, enables the `plexproxy` service, restarts it and checks its status.
 set -eu
 
 usage() {
@@ -57,17 +56,12 @@ ssh "$host" "set -- $arch;"'
 
     if ! grep -q "^plexproxy:" /etc/group; then addgroup -S plexproxy; fi
     if ! id plexproxy >/dev/null 2>&1; then adduser -S -D -H -G plexproxy plexproxy; fi
-    install -d -o root -g plexproxy -m 0750 /etc/plexproxy
 
     mv -f "$binary" /usr/local/bin/plexproxy
     mv -f "$initdir/plexproxy" /etc/init.d/plexproxy
     if [ ! -L /etc/runlevels/default/plexproxy ]; then
         rc-update add plexproxy default
     fi
-    if [ -f /etc/plexproxy/fullchain.pem ] && [ -f /etc/plexproxy/privkey.pem ]; then
-        rc-service plexproxy restart
-        rc-service plexproxy status
-    else
-        echo "Installed and enabled plexproxy. Start it manually after installing TLS files"
-    fi
+    rc-service plexproxy restart
+    rc-service plexproxy status
 ' < "$archive"

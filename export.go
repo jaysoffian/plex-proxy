@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/pem"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -14,6 +17,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"software.sslmate.com/src/go-pkcs12"
 )
 
 const accessTokenEndpoint = "https://plex.tv/api/v2/server/access_tokens"
@@ -21,19 +26,63 @@ const accessTokenEndpoint = "https://plex.tv/api/v2/server/access_tokens"
 // Errors from reading Preferences.xml and Plex's token list are replaced with
 // fixed messages throughout this file: the originals can quote credentials.
 
-func readServerToken(path string) (string, error) {
+type plexPreferences struct {
+	XMLName             xml.Name `xml:"Preferences"`
+	Token               string   `xml:"PlexOnlineToken,attr"`
+	CertificatePath     string   `xml:"customCertificatePath,attr"`
+	CertificatePassword string   `xml:"customCertificateKey,attr"`
+}
+
+func readPreferences(path string) (*plexPreferences, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", errors.New("cannot read Preferences.xml")
+		return nil, errors.New("cannot read Preferences.xml")
 	}
-	var preferences struct {
-		XMLName xml.Name `xml:"Preferences"`
-		Token   string   `xml:"PlexOnlineToken,attr"`
+	var preferences plexPreferences
+	if xml.Unmarshal(data, &preferences) != nil {
+		return nil, errors.New("cannot parse Preferences.xml")
 	}
-	if xml.Unmarshal(data, &preferences) != nil || preferences.Token == "" {
+	return &preferences, nil
+}
+
+func readServerToken(path string) (string, error) {
+	preferences, err := readPreferences(path)
+	if err != nil {
+		return "", err
+	}
+	if preferences.Token == "" {
 		return "", errors.New("Preferences.xml must contain a nonempty PlexOnlineToken")
 	}
 	return preferences.Token, nil
+}
+
+// readPlexCertificate returns, as PEM, the private key and certificate chain in
+// the PKCS #12 file that Preferences.xml tells Plex to serve.
+func readPlexCertificate(preferencesPath string) ([]byte, error) {
+	preferences, err := readPreferences(preferencesPath)
+	if err != nil {
+		return nil, err
+	}
+	if preferences.CertificatePath == "" {
+		return nil, errors.New("Preferences.xml has no customCertificatePath; give Plex a custom certificate")
+	}
+	data, err := os.ReadFile(preferences.CertificatePath)
+	if err != nil {
+		return nil, errors.New("cannot read Plex's custom certificate file")
+	}
+	key, leaf, chain, err := pkcs12.DecodeChain(data, preferences.CertificatePassword)
+	if err != nil {
+		return nil, errors.New("cannot decode Plex's custom certificate file; check customCertificateKey")
+	}
+	encodedKey, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, errors.New("unsupported private key in Plex's custom certificate file")
+	}
+	output := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: encodedKey})
+	for _, certificate := range append([]*x509.Certificate{leaf}, chain...) {
+		output = append(output, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Raw})...)
+	}
+	return output, nil
 }
 
 func fetchAccessTokens(client *http.Client, endpoint, token string) ([]byte, error) {
@@ -134,29 +183,35 @@ func tokenSetReference(tokens tokenSet) string {
 	return valueReference(formattedTokenHashes(tokens))
 }
 
-// tokenFileOptions sets the token file's ownership and permissions. The zero
-// value leaves a file only its creator can read.
-type tokenFileOptions struct {
+// fileOptions sets the ownership and permissions of a file written for the
+// proxy. The zero value leaves a file only its creator can read.
+type fileOptions struct {
 	uid, gid int
 	chown    bool
 	mode     *os.FileMode
 }
 
-func writeTokenHashes(path string, hashes tokenSet, options tokenFileOptions) error {
+func writeTokenHashes(path string, hashes tokenSet, options fileOptions) error {
+	return replaceFile(path, []byte(formattedTokenHashes(hashes)), options)
+}
+
+// replaceFile puts data at path in one step, so a reader sees the previous
+// contents or the new ones and never a partial file.
+func replaceFile(path string, data []byte, options fileOptions) error {
 	if info, err := os.Lstat(path); err == nil {
 		if !info.Mode().IsRegular() {
-			return errors.New("token output must be a regular file")
+			return errors.New("output must be a regular file")
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	file, err := os.CreateTemp(filepath.Dir(path), ".plexproxy-tokens-")
+	file, err := os.CreateTemp(filepath.Dir(path), ".plexproxy-")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(file.Name())
 	defer file.Close()
-	if _, err := io.WriteString(file, formattedTokenHashes(hashes)); err != nil {
+	if _, err := file.Write(data); err != nil {
 		return err
 	}
 	if options.chown {
@@ -194,13 +249,30 @@ func fetchTokens(preferences string) (tokenSet, error) {
 
 // exportTokens replaces the hash file at destination with what fetch returns.
 // On any failure the previous file is left as it was.
-func exportTokens(fetch func() (tokenSet, error), destination string, options tokenFileOptions) error {
+func exportTokens(fetch func() (tokenSet, error), destination string, options fileOptions) error {
 	hashes, err := fetch()
 	if err != nil {
 		return err
 	}
 	if err := writeTokenHashes(destination, hashes, options); err != nil {
 		return fmt.Errorf("cannot write token hashes: %w", err)
+	}
+	return nil
+}
+
+// exportCertificate replaces the PEM file at destination with what fetch
+// returns. An unchanged certificate is not rewritten, so the proxy reloads
+// only on a renewal. On any failure the previous file is left as it was.
+func exportCertificate(fetch func() ([]byte, error), destination string, options fileOptions) error {
+	certificate, err := fetch()
+	if err != nil {
+		return err
+	}
+	if current, err := os.ReadFile(destination); err == nil && bytes.Equal(current, certificate) {
+		return nil
+	}
+	if err := replaceFile(destination, certificate, options); err != nil {
+		return fmt.Errorf("cannot write the certificate: %w", err)
 	}
 	return nil
 }

@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"software.sslmate.com/src/go-pkcs12"
 )
 
 func TestParseServerAccessTokens(t *testing.T) {
@@ -90,7 +95,7 @@ func testPreferences(t *testing.T) string {
 
 // exportDirectly exports with the fetch done in this process, where
 // mockAccessTokens can stand in for plex.tv.
-func exportDirectly(t *testing.T, destination string, options tokenFileOptions) error {
+func exportDirectly(t *testing.T, destination string, options fileOptions) error {
 	t.Helper()
 	preferences := testPreferences(t)
 	return exportTokens(func() (tokenSet, error) { return fetchTokens(preferences) }, destination, options)
@@ -99,7 +104,7 @@ func exportDirectly(t *testing.T, destination string, options tokenFileOptions) 
 func TestExportTokens(t *testing.T) {
 	mockAccessTokens(t, `<tokens><token token="browser-secret" owned="1"/><token token="family-secret" owned="0"><invited id="1"/></token></tokens>`, 200)
 	outputPath := filepath.Join(t.TempDir(), "tokens.txt")
-	if err := exportDirectly(t, outputPath, tokenFileOptions{}); err != nil {
+	if err := exportDirectly(t, outputPath, fileOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	snapshot, err := readTokenSnapshot(outputPath)
@@ -125,7 +130,7 @@ func TestExportTokens(t *testing.T) {
 	}
 	// With an owner and mode, as -user sets them.
 	mode := os.FileMode(0640)
-	if err := exportDirectly(t, outputPath, tokenFileOptions{uid: os.Geteuid(), gid: os.Getegid(), chown: true, mode: &mode}); err != nil {
+	if err := exportDirectly(t, outputPath, fileOptions{uid: os.Geteuid(), gid: os.Getegid(), chown: true, mode: &mode}); err != nil {
 		t.Fatal(err)
 	}
 	info, err = os.Stat(outputPath)
@@ -149,7 +154,7 @@ func TestExportAllClientTokensDisabled(t *testing.T) {
 	}
 
 	mockAccessTokens(t, `<tokens><token token="owner-secret" owned="1" tokenDisabled="1"/><token token="shared-secret" tokenDisabled="true"/></tokens>`, http.StatusOK)
-	if err := exportDirectly(t, store.path, tokenFileOptions{}); err != nil {
+	if err := exportDirectly(t, store.path, fileOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if changed, err := store.reload(); !changed || err != nil {
@@ -180,7 +185,7 @@ func TestInvalidExportPreservesExistingFile(t *testing.T) {
 			if err := os.WriteFile(path, []byte("previous hashes\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			err := exportDirectly(t, path, tokenFileOptions{})
+			err := exportDirectly(t, path, fileOptions{})
 			if err == nil {
 				t.Fatal("expected export to fail")
 			}
@@ -209,5 +214,85 @@ func TestFetchErrorsHideCredentialURLs(t *testing.T) {
 	_, err = fetchAccessTokens(client, accessTokenEndpoint, "server-secret")
 	if err == nil || !strings.Contains(err.Error(), "403") || strings.Contains(err.Error(), "server-secret") {
 		t.Fatalf("unsafe HTTP status error: %v", err)
+	}
+}
+
+func TestReadPlexCertificate(t *testing.T) {
+	key, certificate := testCertificate(t)
+	_, issuer := testCertificate(t)
+	directory := t.TempDir()
+	preferences := func(attributes string) string {
+		path := filepath.Join(directory, "Preferences.xml")
+		if err := os.WriteFile(path, []byte(`<Preferences PlexOnlineToken="server-secret" `+attributes+`/>`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	// What OpenSSL 3 writes by default, and what OpenSSL 1 did.
+	for name, encoder := range map[string]*pkcs12.Encoder{"modern": pkcs12.Modern, "legacy": pkcs12.LegacyRC2} {
+		pfx, err := encoder.Encode(key, certificate, []*x509.Certificate{issuer}, "pfx-secret")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pfxPath := filepath.Join(directory, name+".pfx")
+		if err := os.WriteFile(pfxPath, pfx, 0600); err != nil {
+			t.Fatal(err)
+		}
+		output, err := readPlexCertificate(preferences(`customCertificatePath="` + pfxPath + `" customCertificateKey="pfx-secret"`))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		pair, err := tls.X509KeyPair(output, output)
+		if err != nil || len(pair.Certificate) != 2 || !bytes.Equal(pair.Certificate[0], certificate.Raw) || !bytes.Equal(pair.Certificate[1], issuer.Raw) {
+			t.Fatalf("%s: chain of %d, %v", name, len(pair.Certificate), err)
+		}
+		again, err := readPlexCertificate(preferences(`customCertificatePath="` + pfxPath + `" customCertificateKey="pfx-secret"`))
+		if err != nil || !bytes.Equal(again, output) {
+			t.Fatalf("%s: the same file decoded differently: %v", name, err)
+		}
+		_, err = readPlexCertificate(preferences(`customCertificatePath="` + pfxPath + `" customCertificateKey="wrong-secret"`))
+		if err == nil || strings.Contains(err.Error(), "secret") {
+			t.Fatalf("%s: wrong password: %v", name, err)
+		}
+	}
+	for _, attributes := range []string{``, `customCertificatePath="` + filepath.Join(directory, "missing.pfx") + `"`} {
+		if _, err := readPlexCertificate(preferences(attributes)); err == nil {
+			t.Errorf("%q: expected an error", attributes)
+		}
+	}
+}
+
+func TestExportCertificateRewritesOnlyOnChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), certificateFileName)
+	current := testCertificatePEM(t)
+	export := func() error {
+		return exportCertificate(func() ([]byte, error) { return current, nil }, path, fileOptions{})
+	}
+	if err := export(); err != nil {
+		t.Fatal(err)
+	}
+	first, err := os.Stat(path)
+	if err != nil || first.Mode().Perm() != 0600 {
+		t.Fatalf("unexpected file: %v, %v", first, err)
+	}
+	if err := export(); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := os.Stat(path); !os.SameFile(first, again) {
+		t.Fatal("an unchanged certificate was rewritten")
+	}
+	current = testCertificatePEM(t)
+	if err := export(); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(path); !bytes.Equal(data, current) {
+		t.Fatal("a renewed certificate was not written")
+	}
+	failing := func() ([]byte, error) { return nil, errors.New("no certificate") }
+	if err := exportCertificate(failing, path, fileOptions{}); err == nil {
+		t.Fatal("expected export to fail")
+	}
+	if data, _ := os.ReadFile(path); !bytes.Equal(data, current) {
+		t.Fatal("a failed export changed the file")
 	}
 }

@@ -54,8 +54,8 @@ type proxyOptions struct {
 	logOnly       bool
 	listen        string
 	upstream      *url.URL
-	cert, key     string
 	tokenFile     string
+	certificate   string
 	logDir        string
 	headerTimeout time.Duration
 }
@@ -71,13 +71,18 @@ func parseUpstream(value string) (*url.URL, error) {
 // plexproxy runs as three processes with the same options, so that Plex's
 // server credential is held only by an unprivileged process apart from the
 // internet-facing one. The process that was started supervises: it writes the
-// token file and the logs. It starts the proxy (workerVariable) and, once a
-// minute, a short-lived fetcher (fetcherVariable), which reads the server
-// credential and asks plex.tv for the token list. Started as root, the proxy
-// runs as -user and the fetcher as the owner of Preferences.xml.
+// token file, the certificate file and the logs. It starts the proxy
+// (workerVariable) and, once a minute, short-lived fetchers (fetcherVariable),
+// which read Preferences.xml: one asks plex.tv for the token list with the
+// server credential, the other decodes Plex's custom certificate. Started as
+// root, the proxy runs as -user and the fetchers as the owner of
+// Preferences.xml.
 const (
 	workerVariable  = "PLEXPROXY_WORKER"
 	fetcherVariable = "PLEXPROXY_FETCHER"
+
+	fetcherTokens      = "tokens"
+	fetcherCertificate = "certificate"
 )
 
 func start(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -90,12 +95,10 @@ func start(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	flags.StringVar(&options.listen, "listen", ":32443", "TLS listen address")
 	upstream := flags.String("upstream", "http://127.0.0.1:32400", "Plex upstream")
-	flags.StringVar(&options.cert, "cert", "fullchain.pem", "TLS certificate")
-	flags.StringVar(&options.key, "key", "privkey.pem", "TLS key")
-	flags.StringVar(&options.tokenFile, "tokens", defaultTokenFile, "Token cache file, updated once a minute from plex.tv")
+	flags.StringVar(&options.tokenFile, "tokens", defaultTokenFile, "Token cache file, updated once a minute from plex.tv; Plex's certificate is kept beside it as "+certificateFileName)
 	flags.StringVar(&options.logDir, "log-dir", "", "Directory for access.log and error.log (each rotated at 10 MiB, three backups); default stderr")
 	flags.BoolVar(&options.logOnly, "log-only", false, "Forward requests without access checks")
-	preferences := flags.String("preferences", "Preferences.xml", "Plex preferences file containing the server credential")
+	preferences := flags.String("preferences", "Preferences.xml", "Plex preferences file containing the server credential and custom certificate settings")
 	account := flags.String("user", "", "Run proxy process as this unprivileged user; required when started as root")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -113,18 +116,27 @@ func start(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if options.upstream, err = parseUpstream(*upstream); err != nil {
 		return err
 	}
-	if os.Getenv(fetcherVariable) != "" {
+	options.certificate = filepath.Join(filepath.Dir(options.tokenFile), certificateFileName)
+	switch os.Getenv(fetcherVariable) {
+	case fetcherTokens:
 		tokens, err := fetchTokens(*preferences)
 		if err != nil {
 			return err
 		}
 		_, err = io.WriteString(stdout, formattedTokenHashes(tokens))
 		return err
+	case fetcherCertificate:
+		certificate, err := readPlexCertificate(*preferences)
+		if err != nil {
+			return err
+		}
+		_, err = stdout.Write(certificate)
+		return err
 	}
 	if os.Getenv(workerVariable) != "" {
 		return serveProxy(ctx, options, newAccessLogger(stdout), slog.New(slog.NewTextHandler(stderr, nil)))
 	}
-	credential, tokenFile, err := proxyAccount(*account)
+	credential, fileOptions, err := proxyAccount(*account)
 	if err != nil {
 		return err
 	}
@@ -151,20 +163,29 @@ func start(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	worker.Stdout, worker.Stderr = accessOutput, errorOutput
 	worker.SysProcAttr = childAttributes(credential)
 	logger := slog.New(slog.NewTextHandler(errorOutput, nil))
-	fetch := func() (tokenSet, error) {
-		return fetchFromChild(ctx, func(ctx context.Context) (*exec.Cmd, error) {
+	fetcher := func(what string) func(context.Context) (*exec.Cmd, error) {
+		return func(ctx context.Context) (*exec.Cmd, error) {
 			owner, err := fetcherCredential(*preferences)
 			if err != nil {
 				return nil, err
 			}
 			fetcher := exec.CommandContext(ctx, executable, args...)
-			fetcher.Env = append(os.Environ(), fetcherVariable+"=1")
+			fetcher.Env = append(os.Environ(), fetcherVariable+"="+what)
 			fetcher.SysProcAttr = &syscall.SysProcAttr{Credential: owner}
 			return fetcher, nil
-		})
+		}
 	}
-	export := func() error { return exportTokens(fetch, options.tokenFile, tokenFile) }
-	err = supervise(ctx, export, refreshInterval, options.tokenFile, worker, logger)
+	files := []*refreshedFile{
+		{name: "token", kept: "list", path: options.tokenFile, export: func() error {
+			fetch := func() (tokenSet, error) { return fetchFromChild(ctx, fetcher(fetcherTokens)) }
+			return exportTokens(fetch, options.tokenFile, fileOptions)
+		}},
+		{name: "certificate", kept: "certificate", path: options.certificate, export: func() error {
+			fetch := func() ([]byte, error) { return certificateFromChild(ctx, fetcher(fetcherCertificate)) }
+			return exportCertificate(fetch, options.certificate, fileOptions)
+		}},
+	}
+	err = supervise(ctx, files, refreshInterval, worker, logger)
 	if err != nil && options.logDir != "" {
 		logger.Error("stopped", "error", err)
 	}
@@ -196,7 +217,7 @@ func serveProxy(ctx context.Context, options proxyOptions, access, logger *slog.
 		handler = newAccessGate(handler, tokens, identity)
 	}
 
-	certificate, err := loadCertificate(options.cert, options.key, logger)
+	certificate, err := loadCertificate(options.certificate, logger)
 	if err != nil {
 		return err
 	}

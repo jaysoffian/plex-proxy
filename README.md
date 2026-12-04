@@ -6,8 +6,15 @@
 
 The proxy runs as three processes in order to separate privileges:
 
-1. Supervisor. The main process which starts the next two. It writes the token and log files. This process will normally run as root, allowing it to run the other processes as separate unprivileged users.
-2. Token fetcher. Started by the supervisor once a minute. It fetches client tokens from `plex.tv` and passes their hashes back to the supervisor, then exits. It requires your PMS server credential (`PlexOnlineToken`) which it reads from PMS's `Preferences.xml`. The supervisor runs this process as the same UID that owns the `Preferences.xml` file.
+1. Supervisor. The main process which starts the next two. It writes the token, certificate, and log files. This process will normally run as root, allowing it to run the other processes as separate unprivileged users.
+
+2. Fetcher. Once a minute, the supervisor runs the fetcher twice in a row to perform two separate tasks:
+
+   1. First, to fetch client tokens from `plex.tv`. Their hashes are returned to the supervisor.
+   2. Second, to read your server's custom certificate file (`*.pfx`). It is returned to the supervisor in PEM format.
+
+   Both tasks require reading Plex's `Preferences.xml`, the first to read your server credential (`PlexOnlineToken`), the second to get the path and password of the custom certificate. The supervisor runs the fetcher as the same UID that owns the `Preferences.xml` file.
+   
 3. Proxy. This process performs the actual request validation and proxying. The supervisor runs this process as the specified `-user <user>`. This process needs only to read the TLS and token files. It does not hold (and should not be able to access) the PMS server credential.
 
 Though `plexproxy` is designed to be started as root, it may be run as an unprivileged user. In this case, all three processes will run as that same unprivileged user which must be able to read `Preferences.xml`. This is less secure.
@@ -95,10 +102,6 @@ Tokens are never logged.
 Usage: plexproxy [options]
 
 Options:
-  -cert string
-    	TLS certificate (default "fullchain.pem")
-  -key string
-    	TLS key (default "privkey.pem")
   -listen string
     	TLS listen address (default ":32443")
   -log-dir string
@@ -106,9 +109,9 @@ Options:
   -log-only
     	Forward requests without access checks
   -preferences string
-    	Plex preferences file containing the server credential (default "Preferences.xml")
+    	Plex preferences file containing the server credential and custom certificate settings (default "Preferences.xml")
   -tokens string
-    	Token cache file, updated once a minute from plex.tv (default "tokens.txt")
+    	Token cache file, updated once a minute from plex.tv; Plex's certificate is kept beside it as certificate.pem (default "tokens.txt")
   -upstream string
     	Plex upstream (default "http://127.0.0.1:32400")
   -user string
@@ -125,9 +128,9 @@ Ensure your PMS is reachable only through the proxy:
 
 1. Under Settings → Remote Access, disable Remote Access to prevent PMS from mapping port 32400 on your router (UPnP/NAT-PMP).
 2. Under Settings → Network, disable "Enable Relay"
-3. Under Settings → Network, set "Custom server access URLs" to the `plexproxy` public URL such as `https://plex.example.org:32443`. PMS publishes this address to your clients even with Remote Access disabled. The certificate `plexproxy` uses must be valid for that hostname.
+3. Under Settings → Network, set "Custom server access URLs" to the `plexproxy` public URL such as `https://plex.example.org:32443`. PMS publishes this address to your clients even with Remote Access disabled. The certificate must be valid for that hostname.
 4. On your router, forward public URL port (32443) to the proxy's internal IP and port (also 32443 by default). Remove any forward to PMS itself.
 
 PMS will report "Not available outside your network". That status describes its own Remote Access feature and is expected.
 
-The proxy has not been tested using Plex's `*.plex.direct` certificates and addresses. Use your own hostname and certificate. The proxy picks up a renewed certificate within a minute, without a restart.
+The proxy has not been tested using Plex's `*.plex.direct` certificates and addresses. Use your own hostname and certificate, configured in PMS under Settings → Network ("Custom certificate location", "Custom certificate encryption key" and "Custom certificate domain"). The proxy serves that same certificate. It finds the file via `Preferences.xml`, so the path must be the same for the proxy as it is for PMS (e.g. if PMS runs in a container and the proxy does not). The proxy picks up a renewed certificate within a couple of minutes, without a restart.

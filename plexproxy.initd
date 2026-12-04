@@ -5,15 +5,13 @@ description="Plex authentication gateway"
 
 command="/usr/local/bin/plexproxy"
 # Starts as root: it runs the proxy as the plexproxy user, and fetches the
-# token list as the owner of Preferences.xml.
+# token list and PMS's custom certificate as the owner of Preferences.xml.
 command_args="
     -user plexproxy
     -preferences '/config/Library/Application Support/Plex Media Server/Preferences.xml'
     -listen :32443
     -upstream http://127.0.0.1:32400
-    -cert /etc/plexproxy/fullchain.pem
-    -key /etc/plexproxy/privkey.pem
-    -tokens /etc/plexproxy/tokens.txt
+    -tokens /run/plexproxy/tokens.txt
     -log-dir /var/log/plexproxy
 "
 # plexproxy exits when its proxy process does; supervise-daemon restarts it.
@@ -28,4 +26,6 @@ depend() {
 
 start_pre() {
 	checkpath --directory --owner root:root --mode 0750 /var/log/plexproxy
+	# Holds the token list and a copy of PMS's certificate, for the proxy.
+	checkpath --directory --owner root:plexproxy --mode 0750 /run/plexproxy
 }
