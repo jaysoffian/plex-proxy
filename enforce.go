@@ -113,7 +113,7 @@ func cacheIdentity(client *http.Client, target *url.URL) ([]byte, error) {
 		return nil, errors.New("invalid Plex machine identifier")
 	}
 	identity.Size = "0"
-	// Marshal only these public identity fields, never the original response.
+	// Marshal only these public identity fields.
 	return xml.Marshal(identity)
 }
 
@@ -175,22 +175,18 @@ func transcodeStart(r *http.Request, query url.Values) (session, family string, 
 const maxSessionDepth = 8
 
 // plainName reports whether one path segment names something inside its
-// parent directory. Only what could leave that directory or confuse a path
-// parser is refused: empty segments, "." and "..", and anything outside
-// printable ASCII. A percent sign or backslash here would be one that survived
-// URL decoding, so those are refused too. Nothing else about the name is
-// assumed, because Plex chooses the names.
+// parent directory. It refuses what could leave that directory or confuse a
+// path parser: empty segments, "." and "..", and anything outside printable
+// ASCII. A percent sign or backslash here would be one that survived URL
+// decoding, so those are refused too.
 func plainName(segment string) bool {
 	return segment != "" && len(segment) <= 255 && strings.Trim(segment, ".") != "" &&
 		!strings.ContainsFunc(segment, func(r rune) bool { return r < 0x20 || r > 0x7e || r == '%' || r == '\\' })
 }
 
 // sessionResource recognizes a tokenless request for a file inside one
-// transcode session's directory. Plex invents those file names and hands them
-// to players inside playlists, so they are not enumerated here. What is
-// enforced is only that the request stays inside that directory; see
-// plainName. Whether the session may be used at all is the grant's decision,
-// not this function's.
+// transcode session's directory, and checks that the request stays inside
+// that directory; see plainName.
 //
 // problem is empty for an eligible request and otherwise a fixed label naming
 // the first rule the request broke.
@@ -235,9 +231,7 @@ func queryParameters(rawQuery string) (total, client int) {
 // clientParametersOnly reports whether a tokenless session request's query is
 // empty or holds nothing but X-Plex-* client parameters, which browsers' media
 // players append to playlist requests. Plex reads those parameters from
-// headers as well, and headers are not restricted here, so accepting them in
-// the query exposes nothing new. Any other parameter is refused, including an
-// empty X-Plex-Token.
+// headers as well, so accepting them in the query exposes nothing new.
 func clientParametersOnly(rawQuery string) bool {
 	total, client := queryParameters(rawQuery)
 	return total == client && len(rawQuery) <= 2048
@@ -272,8 +266,7 @@ func (grant sessionGrant) expired(now time.Time) bool {
 // safe to call more than once and only the first call counts.
 //
 // It declines, returning false, when another token already holds the session
-// or the table is full. Declining never blocks the caller's own request, which
-// carries a valid token; it only means no tokenless access is added.
+// or the table is full.
 //
 // The same token arriving from a new address or media type takes over the
 // session, so a client that changes networks can restart playback.
@@ -443,8 +436,9 @@ func (gate *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveAuthorized forwards a request that carries a valid token, unless its
-// path is outside the documented API or could resolve to something outside it. A playback start additionally reserves
-// tokenless access to that session's media.
+// path is outside the documented API or could resolve to something outside
+// it. A playback start additionally reserves tokenless access to that
+// session's media.
 func (gate *accessGate) serveAuthorized(w http.ResponseWriter, r *http.Request, found credential) {
 	if hasDotSegment(r.URL.EscapedPath()) {
 		gate.reject(w, r, http.StatusBadRequest, "path_traversal")

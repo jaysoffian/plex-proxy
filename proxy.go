@@ -102,7 +102,7 @@ func classify(r *http.Request, tokens tokenSet) credential {
 func newProxy(target *url.URL, headerTimeout time.Duration, logger *slog.Logger) http.Handler {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.ResponseHeaderTimeout = headerTimeout
-	transport.Proxy = nil // never route Plex traffic through an environment proxy
+	transport.Proxy = nil // reach Plex directly, whatever HTTP_PROXY says
 	return &httputil.ReverseProxy{
 		Transport: transport,
 		Rewrite: func(p *httputil.ProxyRequest) {

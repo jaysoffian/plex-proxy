@@ -113,7 +113,7 @@ func openTokenStore(path string) (*tokenStore, error) {
 func (store *tokenStore) tokens() tokenSet { return store.current.Load().hashes }
 
 // reload publishes an immutable map only after the entire file validates.
-// Inode checks detect the exporter's atomic replacement even at equal size/mtime.
+// Inode checks detect the supervisor's atomic replacement even at equal size/mtime.
 func (store *tokenStore) reload() (bool, error) {
 	info, err := os.Stat(store.path)
 	if err != nil {
@@ -131,7 +131,6 @@ func (store *tokenStore) reload() (bool, error) {
 	return true, nil
 }
 
-// watch reloads the token file as it changes.
 func (store *tokenStore) watch(ctx context.Context, interval time.Duration, logger *slog.Logger) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()

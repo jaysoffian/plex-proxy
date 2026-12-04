@@ -16,9 +16,9 @@ import (
 
 // What the proxy did with a request.
 const (
-	resultForwarded = "forwarded" // sent to Plex
-	resultAnswered  = "answered"  // answered here: /identity, CORS preflight, redirect
-	resultRejected  = "rejected"  // refused; reason says why
+	resultForwarded = "forwarded"
+	resultAnswered  = "answered" // by the proxy itself: /identity, CORS preflight, redirect
+	resultRejected  = "rejected"
 )
 
 // requestRecord collects what happened to one request for its access-log
@@ -61,9 +61,6 @@ func recordOf(r *http.Request) *requestRecord {
 	return &requestRecord{}
 }
 
-// requestID returns 0 for a request that did not come through withAccessLog.
-func requestID(r *http.Request) uint64 { return recordOf(r).id }
-
 // countingWriter records the status and body size sent to the client. Unwrap
 // lets http.ResponseController reach Flush and Hijack on the real writer.
 type countingWriter struct {
@@ -91,10 +88,9 @@ func (w *countingWriter) Write(p []byte) (int, error) {
 }
 
 // statusClientClosed is the conventional (nginx) status for a client that
-// went away before any response was sent. It is logged, never sent.
+// went away before any response was sent. It appears only in the access log.
 const statusClientClosed = 499
 
-// withAccessLog writes one access-log line for every request next handles.
 func withAccessLog(next http.Handler, tokens func() tokenSet, access *slog.Logger) http.Handler {
 	var sequence atomic.Uint64
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -123,7 +119,7 @@ func logAccess(access *slog.Logger, r *http.Request, found credential, record *r
 		// ReverseProxy aborts with this sentinel when a body copy breaks.
 		problem = "plex_interrupted"
 	case failure != nil:
-		problem = "panic" // the value is not logged: it can quote URLs
+		problem = "panic" // a fixed label, because the panic value can quote URLs
 	case record.upstream.failed != "":
 		problem = "plex_" + record.upstream.failed
 	}

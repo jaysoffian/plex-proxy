@@ -41,14 +41,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 1
 }
 
-// Fixed settings. None of these differs between installations.
 const (
 	// refreshInterval is how often the token list is fetched from plex.tv,
 	// and so how long a new device waits and a revoked token keeps working.
 	refreshInterval = time.Minute
-	// plexHeaderTimeout bounds the wait for Plex to start answering. It is
-	// generous because starting a transcode is slow, and it does not limit
-	// how long a response then takes.
+	// plexHeaderTimeout bounds the wait for Plex's response headers. It is
+	// generous because starting a transcode is slow.
 	plexHeaderTimeout = 2 * time.Minute
 )
 
@@ -70,13 +68,13 @@ func parseUpstream(value string) (*url.URL, error) {
 	return target, nil
 }
 
-// plexproxy runs as up to three processes with the same options. The one that
-// was started supervises: it writes the token file and the logs, and never
-// reads a credential or uses the network. It starts the internet-facing proxy
-// (workerVariable), which never holds Plex's server credential, and once a
-// minute a short-lived fetcher (fetcherVariable), which reads that credential
-// and asks plex.tv for the token list. Started as root, the proxy runs as
-// -user and the fetcher as the owner of Preferences.xml.
+// plexproxy runs as three processes with the same options, so that Plex's
+// server credential is held only by an unprivileged process apart from the
+// internet-facing one. The process that was started supervises: it writes the
+// token file and the logs. It starts the proxy (workerVariable) and, once a
+// minute, a short-lived fetcher (fetcherVariable), which reads the server
+// credential and asks plex.tv for the token list. Started as root, the proxy
+// runs as -user and the fetcher as the owner of Preferences.xml.
 const (
 	workerVariable  = "PLEXPROXY_WORKER"
 	fetcherVariable = "PLEXPROXY_FETCHER"

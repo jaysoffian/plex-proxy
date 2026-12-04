@@ -179,7 +179,6 @@ func TestRunExitCodes(t *testing.T) {
 		{args: []string{"-no-such-flag"}, want: 2},
 		{args: []string{"proxy"}, want: 2},
 		{args: []string{"-upstream", "ftp://example"}, want: 1},
-		{args: []string{"-interval", "1m"}, want: 2},
 		{args: []string{"-user", "no-such-user-plexproxy-test"}, want: 1},
 		{args: []string{"-tokens", filepath.Join(t.TempDir(), "missing")}, worker: true, want: 1},
 	} {

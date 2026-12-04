@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-// TestHelperProcess stands in for the proxy when supervise starts a child.
+// TestHelperProcess stands in for the proxy and the fetcher child processes.
 func TestHelperProcess(t *testing.T) {
 	switch os.Getenv("PLEXPROXY_TEST_CHILD") {
 	case "exit":

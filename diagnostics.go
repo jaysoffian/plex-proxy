@@ -31,8 +31,8 @@ func singleValue(r *http.Request, query url.Values, name string) string {
 
 const maxLoggedPath = 256
 
-// loggedPath returns the request path for the log, never the query string,
-// which carries tokens. The length is capped since anyone can send a path.
+// loggedPath caps the length of a request path for the log, since anyone can
+// send a path.
 func loggedPath(path string) string { return truncated(path, maxLoggedPath) }
 
 // failureReason reduces an error to a fixed label; the text itself can quote URLs.
