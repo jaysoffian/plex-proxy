@@ -13,8 +13,9 @@
 # fullchain.pem and privkey.pem there with owner root:plexproxy and mode 0640.
 # The certificate must cover the advertised PMS hostname.
 #
-# Each completed deployment installs both files, enables the service at boot,
-# restarts it and checks OpenRC status. Restarting interrupts active connections.
+# Each deployment installs the binary and init script and enables the service
+# at boot. When both TLS files exist, it restarts the service and checks OpenRC
+# status. Restarting interrupts active connections.
 set -eu
 
 usage() {
@@ -67,6 +68,10 @@ ssh "$host" "set -- $arch;"'
     if [ ! -L /etc/runlevels/default/plexproxy ]; then
         rc-update add plexproxy default
     fi
-    rc-service plexproxy restart
-    rc-service plexproxy status
+    if [ -f /etc/plexproxy/fullchain.pem ] && [ -f /etc/plexproxy/privkey.pem ]; then
+        rc-service plexproxy restart
+        rc-service plexproxy status
+    else
+        echo "Installed and enabled plexproxy. Skipping restart because TLS files are missing."
+    fi
 ' < "$archive"
