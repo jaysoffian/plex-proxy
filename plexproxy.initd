@@ -4,8 +4,8 @@
 description="Plex authentication gateway"
 
 command="/usr/local/bin/plexproxy"
-# Starts as root: it reads Plex's server credential to keep the token list
-# current, and runs the proxy itself as the plexproxy user.
+# Starts as root: it runs the proxy as the plexproxy user, and fetches the
+# token list as the owner of Preferences.xml.
 command_args="
     -user plexproxy
     -preferences '/config/Library/Application Support/Plex Media Server/Preferences.xml'

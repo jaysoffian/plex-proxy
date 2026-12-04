@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os/user"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -33,6 +35,69 @@ func proxyAccount(name string) (*syscall.Credential, tokenFileOptions, error) {
 	mode := os.FileMode(0o640)
 	credential := &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: []uint32{uint32(gid)}}
 	return credential, tokenFileOptions{uid: os.Geteuid(), gid: int(gid), chown: true, mode: &mode}, nil
+}
+
+// fetcherCredential is the user the fetcher runs as: the owner of
+// Preferences.xml, which is whoever Plex runs as and so can already read the
+// server credential. It is nil, keeping the current user, unless this process
+// is root and the file belongs to someone else.
+func fetcherCredential(preferences string) (*syscall.Credential, error) {
+	if os.Geteuid() != 0 {
+		return nil, nil
+	}
+	info, err := os.Stat(preferences)
+	if err != nil {
+		return nil, errors.New("cannot read Preferences.xml")
+	}
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || owner.Uid == 0 {
+		return nil, nil
+	}
+	return &syscall.Credential{Uid: owner.Uid, Gid: owner.Gid, Groups: []uint32{owner.Gid}}, nil
+}
+
+// fetchTimeout bounds one fetcher run; its own request gives up after 30s.
+const fetchTimeout = 45 * time.Second
+
+// cappedBuffer refuses to grow past limit, so a misbehaving fetcher cannot
+// make this process hold unbounded output.
+type cappedBuffer struct {
+	bytes.Buffer
+	limit int
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if b.Len()+len(p) > b.limit {
+		return 0, errors.New("too much output")
+	}
+	return b.Buffer.Write(p)
+}
+
+// fetchFromChild runs a fetcher process and returns the token hashes it
+// printed. The fetcher is less trusted than this process: its output is
+// accepted only as a complete, valid token list from a run that succeeded,
+// and of its error output only the first line is kept, for the log.
+func fetchFromChild(ctx context.Context, newChild func(context.Context) (*exec.Cmd, error)) (tokenSet, error) {
+	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
+	defer cancel()
+	child, err := newChild(ctx)
+	if err != nil {
+		return nil, err
+	}
+	output, failure := &cappedBuffer{limit: 4 << 20}, &cappedBuffer{limit: 4 << 10}
+	child.Stdout, child.Stderr = output, failure
+	if err := child.Run(); err != nil {
+		reason, _, _ := strings.Cut(strings.TrimSpace(failure.String()), "\n")
+		if reason == "" {
+			reason = err.Error()
+		}
+		return nil, fmt.Errorf("token fetcher: %s", truncated(reason, 200))
+	}
+	tokens, err := parseTokens(output)
+	if err != nil {
+		return nil, fmt.Errorf("token fetcher: %w", err)
+	}
+	return tokens, nil
 }
 
 // staleReminder is how often a refresh that keeps failing is reported again.

@@ -88,10 +88,18 @@ func testPreferences(t *testing.T) string {
 	return path
 }
 
+// exportDirectly exports with the fetch done in this process, where
+// mockAccessTokens can stand in for plex.tv.
+func exportDirectly(t *testing.T, destination string, options tokenFileOptions) error {
+	t.Helper()
+	preferences := testPreferences(t)
+	return exportTokens(func() (tokenSet, error) { return fetchTokens(preferences) }, destination, options)
+}
+
 func TestExportTokens(t *testing.T) {
 	mockAccessTokens(t, `<tokens><token token="browser-secret" owned="1"/><token token="family-secret" owned="0"><invited id="1"/></token></tokens>`, 200)
 	outputPath := filepath.Join(t.TempDir(), "tokens.txt")
-	if err := exportTokens(testPreferences(t), outputPath, tokenFileOptions{}); err != nil {
+	if err := exportDirectly(t, outputPath, tokenFileOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	hashes, err := loadTokens(outputPath)
@@ -116,7 +124,7 @@ func TestExportTokens(t *testing.T) {
 	}
 	// With an owner and mode, as run -user sets them.
 	mode := os.FileMode(0640)
-	if err := exportTokens(testPreferences(t), outputPath, tokenFileOptions{uid: os.Geteuid(), gid: os.Getegid(), chown: true, mode: &mode}); err != nil {
+	if err := exportDirectly(t, outputPath, tokenFileOptions{uid: os.Geteuid(), gid: os.Getegid(), chown: true, mode: &mode}); err != nil {
 		t.Fatal(err)
 	}
 	info, err = os.Stat(outputPath)
@@ -140,7 +148,7 @@ func TestExportAllClientTokensDisabled(t *testing.T) {
 	}
 
 	mockAccessTokens(t, `<tokens><token token="owner-secret" owned="1" tokenDisabled="1"/><token token="shared-secret" tokenDisabled="true"/></tokens>`, http.StatusOK)
-	if err := exportTokens(testPreferences(t), store.path, tokenFileOptions{}); err != nil {
+	if err := exportDirectly(t, store.path, tokenFileOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if changed, err := store.reload(); !changed || err != nil {
@@ -171,7 +179,7 @@ func TestInvalidExportPreservesExistingFile(t *testing.T) {
 			if err := os.WriteFile(path, []byte("previous hashes\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			err := exportTokens(testPreferences(t), path, tokenFileOptions{})
+			err := exportDirectly(t, path, tokenFileOptions{})
 			if err == nil {
 				t.Fatal("expected export to fail")
 			}

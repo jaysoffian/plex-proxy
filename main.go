@@ -73,12 +73,17 @@ func parseUpstream(value string) (*url.URL, error) {
 	return target, nil
 }
 
-// workerVariable is set for the second plexproxy process. plexproxy runs as
-// two processes with the same options: the one that was started keeps the
-// token list current, which takes Plex's server credential, and starts the
-// other, which is the internet-facing proxy and never holds that credential.
-// Started as root with -user, only the proxy changes user.
-const workerVariable = "PLEXPROXY_WORKER"
+// plexproxy runs as up to three processes with the same options. The one that
+// was started supervises: it writes the token file and the logs, and never
+// reads a credential or uses the network. It starts the internet-facing proxy
+// (workerVariable), which never holds Plex's server credential, and once a
+// minute a short-lived fetcher (fetcherVariable), which reads that credential
+// and asks plex.tv for the token list. Started as root, the proxy runs as
+// -user and the fetcher as the owner of Preferences.xml.
+const (
+	workerVariable  = "PLEXPROXY_WORKER"
+	fetcherVariable = "PLEXPROXY_FETCHER"
+)
 
 func start(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	var options proxyOptions
@@ -113,6 +118,14 @@ func start(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if options.upstream, err = parseUpstream(*upstream); err != nil {
 		return err
 	}
+	if os.Getenv(fetcherVariable) != "" {
+		tokens, err := fetchTokens(*preferences)
+		if err != nil {
+			return err
+		}
+		_, err = io.WriteString(stdout, formattedTokenHashes(tokens))
+		return err
+	}
 	if os.Getenv(workerVariable) != "" {
 		return serveProxy(ctx, options, newAccessLogger(stdout), slog.New(slog.NewTextHandler(stderr, nil)))
 	}
@@ -143,7 +156,19 @@ func start(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	worker.Stdout, worker.Stderr = accessOutput, errorOutput
 	worker.SysProcAttr = childAttributes(credential)
 	logger := slog.New(slog.NewTextHandler(errorOutput, nil))
-	export := func() error { return exportTokens(*preferences, options.tokenFile, tokenFile) }
+	fetch := func() (tokenSet, error) {
+		return fetchFromChild(ctx, func(ctx context.Context) (*exec.Cmd, error) {
+			owner, err := fetcherCredential(*preferences)
+			if err != nil {
+				return nil, err
+			}
+			fetcher := exec.CommandContext(ctx, executable, args...)
+			fetcher.Env = append(os.Environ(), fetcherVariable+"=1")
+			fetcher.SysProcAttr = &syscall.SysProcAttr{Credential: owner}
+			return fetcher, nil
+		})
+	}
+	export := func() error { return exportTokens(fetch, options.tokenFile, tokenFile) }
 	err = supervise(ctx, export, refreshInterval, options.tokenFile, worker, logger)
 	if err != nil && options.logDir != "" {
 		logger.Error("stopped", "error", err)

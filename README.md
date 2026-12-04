@@ -4,14 +4,13 @@
 
 ## Architecture
 
-The proxy runs as two processes:
+The proxy runs as three processes in order to separate privileges:
 
-1. Token fetcher. This process fetches client tokens from `plex.tv` once a minute, storing their hashes to a local file. It requires your PMS server credential (`PlexOnlineToken`) which it reads from PMS's `Preferences.xml`.
-2. Proxy. This process performs the actual request validation and proxying.
+1. Supervisor. The main process which starts the next two. It writes the token and log files. This process will normally run as root, allowing it to run the other processes as separate unprivileged users.
+2. Token fetcher. Started by the supervisor once a minute. It fetches client tokens from `plex.tv` and passes their hashes back to the supervisor, then exits. It requires your PMS server credential (`PlexOnlineToken`) which it reads from PMS's `Preferences.xml`. The supervisor runs this process as the same UID that owns the `Preferences.xml` file.
+3. Proxy. This process performs the actual request validation and proxying. The supervisor runs this process as the specified `-user <user>`. This process needs only to read the TLS and token files. It does not hold (and should not be able to access) the PMS server credential.
 
-The separate processes avoid exposing the server credential to the proxy process.
-
-The token fetcher typically runs as the `root` user and the proxy as an unprivileged user, though both may run as the same unprivileged user as long as that user can read `Preferences.xml`.
+Though `plexproxy` is designed to be started as root, it may be run as an unprivileged user. In this case, all three processes will run as that same unprivileged user which must be able to read `Preferences.xml`. This is less secure.
 
 ## Request handling
 
@@ -48,7 +47,7 @@ Use `-log-only` to forward requests without restriction while logging the reques
 
 ## Logs
 
-Use `-log-dir <path>` to have `plexproxy` write an `access.log` and `error.log`, each rotated at 10 MiB with three backups. Otherwise log messages go to stderr.
+Use `-log-dir <path>` to have `plexproxy`so a write an `access.log` and `error.log`, each rotated at 10 MiB with three backups. Otherwise log messages go to stderr.
 
 `access.log` has one line per request, written when the request ends:
 
@@ -120,7 +119,7 @@ Options:
 
 Build with `make linux` for x86-64 or `make linux ARCH=arm64` for ARM64. Run `make check` for local tests.
 
-This example runs `plexproxy` and PMS on the same Alpine Linux host. The OpenRC service runs `plexproxy` listening on port 32443. It forwards to `http://127.0.0.1:32400`. Set `-upstream` in the init script if PMS is elsewhere. The main process is started as `root` and it forks the proxy process as the `plexproxy` user.
+This example runs `plexproxy` and PMS on the same Alpine Linux host. The OpenRC service runs `plexproxy` listening on port 32443. It forwards to `http://127.0.0.1:32400`. Set `-upstream` in the init script if PMS is elsewhere. The main process is started as `root`; it runs the proxy process as the `plexproxy` user and the token fetcher as the owner of `Preferences.xml`.
 
 The init script needs an OpenRC service named `plex`, so stopping or restarting PMS does the same to `plexproxy`. Change that name in `depend()` to match your PMS service, or remove it if PMS runs on another host.
 

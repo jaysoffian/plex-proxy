@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -19,6 +21,23 @@ func TestHelperProcess(t *testing.T) {
 	switch os.Getenv("PLEXPROXY_TEST_CHILD") {
 	case "exit":
 		os.Exit(3)
+	case "fetched":
+		fmt.Printf("owner %x\nshared %x\n", sha256.Sum256([]byte("a")), sha256.Sum256([]byte("b")))
+		os.Exit(0)
+	case "fetch-failed":
+		fmt.Fprintln(os.Stderr, "server access-token request failed: HTTP 503\nsecond line")
+		os.Exit(1)
+	case "fetch-garbage":
+		fmt.Println("owner not-a-hash")
+		os.Exit(0)
+	case "fetch-flood":
+		for range 8 << 10 {
+			fmt.Printf("owner %x\n", make([]byte, 512))
+		}
+		os.Exit(0)
+	case "fetch-hung":
+		time.Sleep(time.Minute)
+		os.Exit(0)
 	case "serve":
 		time.Sleep(time.Minute) // ended by SIGTERM
 		os.Exit(4)
@@ -89,5 +108,56 @@ func TestSuperviseStopsBeforeTheProxyStarts(t *testing.T) {
 	err := supervise(ctx, func() error { return errors.New("no credential") }, time.Hour, filepath.Join(t.TempDir(), "missing"), child, testLogger(io.Discard))
 	if err != nil || child.Process != nil {
 		t.Fatalf("err=%v started=%v", err, child.Process != nil)
+	}
+}
+
+func TestFetcherOutputIsAcceptedOnlyWhenCompleteAndValid(t *testing.T) {
+	fetch := func(ctx context.Context, behaviour string) (tokenSet, error) {
+		return fetchFromChild(ctx, func(ctx context.Context) (*exec.Cmd, error) {
+			child := exec.CommandContext(ctx, os.Args[0], "-test.run=TestHelperProcess")
+			child.Env = append(os.Environ(), "PLEXPROXY_TEST_CHILD="+behaviour)
+			return child, nil
+		})
+	}
+	tokens, err := fetch(t.Context(), "fetched")
+	if err != nil || len(tokens) != 2 || tokens[sha256.Sum256([]byte("a"))] != classOwner || tokens[sha256.Sum256([]byte("b"))] != classShared {
+		t.Fatalf("fetched tokens = %v, %v", tokens, err)
+	}
+	if _, err := fetch(t.Context(), "fetch-failed"); err == nil || err.Error() != "token fetcher: server access-token request failed: HTTP 503" {
+		t.Fatalf("failed fetch: %v", err)
+	}
+	for _, behaviour := range []string{"fetch-garbage", "fetch-flood", "exit"} {
+		if tokens, err := fetch(t.Context(), behaviour); err == nil || tokens != nil {
+			t.Errorf("%s: tokens=%v err=%v", behaviour, tokens, err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := fetch(ctx, "fetch-hung"); err == nil {
+		t.Fatal("a fetcher that hangs must fail the refresh")
+	}
+}
+
+func TestFetcherRunsAsTheOwnerOfPreferences(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "Preferences.xml")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	credential, err := fetcherCredential(path)
+	if err != nil || credential != nil {
+		t.Fatalf("own file: %v, %v", credential, err)
+	}
+	if os.Geteuid() != 0 {
+		return // only root can change user
+	}
+	if err := os.Chown(path, 12345, 23456); err != nil {
+		t.Fatal(err)
+	}
+	credential, err = fetcherCredential(path)
+	if err != nil || credential == nil || credential.Uid != 12345 || credential.Gid != 23456 || len(credential.Groups) != 1 || credential.Groups[0] != 23456 {
+		t.Fatalf("another user's file: %v, %v", credential, err)
+	}
+	if _, err := fetcherCredential(path + ".missing"); err == nil {
+		t.Fatal("missing Preferences.xml was accepted")
 	}
 }

@@ -180,21 +180,27 @@ func writeTokenHashes(path string, hashes tokenSet, options tokenFileOptions) er
 	return os.Rename(file.Name(), path)
 }
 
-// exportTokens fetches the server's current access tokens from plex.tv and
-// replaces the hash file at destination. On any failure the previous file is
-// left as it was.
-func exportTokens(preferences, destination string, options tokenFileOptions) error {
+// fetchTokens reads the server credential and returns the hashes of the
+// server's current access tokens from plex.tv.
+func fetchTokens(preferences string) (tokenSet, error) {
 	serverToken, err := readServerToken(preferences)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	data, err := fetchAccessTokens(&http.Client{Timeout: 30 * time.Second}, accessTokenEndpoint, serverToken)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	hashes, _, _, err := parseAccessTokens(data)
+	return hashes, err
+}
+
+// exportTokens replaces the hash file at destination with what fetch returns.
+// On any failure the previous file is left as it was.
+func exportTokens(fetch func() (tokenSet, error), destination string, options tokenFileOptions) error {
+	hashes, err := fetch()
 	if err != nil {
-		return fmt.Errorf("%w; previous file preserved", err)
+		return err
 	}
 	if err := writeTokenHashes(destination, hashes, options); err != nil {
 		return fmt.Errorf("cannot write token hashes: %w", err)
