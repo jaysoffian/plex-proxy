@@ -131,17 +131,17 @@ Options:
   -listen string
     	TLS listen address (default ":32443")
   -log-dir string
-    	Directory for access.log and error.log (each rotated at 10 MiB, three backups); default stderr
+    	Log directory (default stderr)
   -log-only
     	Forward requests without access checks
   -preferences string
-    	Plex preferences file containing the server credential and custom certificate settings (default "Preferences.xml")
+    	Path to Plex Preferences.xml file (default "Preferences.xml")
   -run-dir string
-    	Directory for tokens.txt and certificate.pem, each updated once a minute (default ".")
+    	Run directory (default ".")
   -upstream string
-    	Plex upstream (default "http://127.0.0.1:32400")
+    	Plex Media Server URL (default "http://127.0.0.1:32400")
   -user string
-    	Run proxy process as this unprivileged user; required when started as root
+    	Proxy process user; required when started as root
 ```
 
 ## License

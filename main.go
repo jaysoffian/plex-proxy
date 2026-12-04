@@ -94,12 +94,12 @@ func start(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		flags.PrintDefaults()
 	}
 	flags.StringVar(&options.listen, "listen", ":32443", "TLS listen address")
-	upstream := flags.String("upstream", "http://127.0.0.1:32400", "Plex upstream")
-	runDir := flags.String("run-dir", ".", "Directory for "+tokenFileName+" and "+certificateFileName+", each updated once a minute")
-	flags.StringVar(&options.logDir, "log-dir", "", "Directory for access.log and error.log (each rotated at 10 MiB, three backups); default stderr")
+	flags.StringVar(&options.logDir, "log-dir", "", "Log directory (default stderr)")
 	flags.BoolVar(&options.logOnly, "log-only", false, "Forward requests without access checks")
-	preferences := flags.String("preferences", "Preferences.xml", "Plex preferences file containing the server credential and custom certificate settings")
-	account := flags.String("user", "", "Run proxy process as this unprivileged user; required when started as root")
+	preferences := flags.String("preferences", "Preferences.xml", "Path to Plex Preferences.xml file")
+	runDir := flags.String("run-dir", ".", "Run directory")
+	upstream := flags.String("upstream", "http://127.0.0.1:32400", "Plex Media Server URL")
+	account := flags.String("user", "", "Proxy process user; required when started as root")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return err
