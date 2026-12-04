@@ -275,11 +275,34 @@ func TestExportCertificateRewritesOnlyOnChange(t *testing.T) {
 	if err != nil || first.Mode().Perm() != 0600 {
 		t.Fatalf("unexpected file: %v, %v", first, err)
 	}
+	stat := first.Sys().(*syscall.Stat_t)
+	owner := fileOptions{uid: int(stat.Uid), gid: int(stat.Gid), chown: true}
+	if !owner.matches(first) {
+		t.Fatal("expected matching ownership")
+	}
+	owner.gid++
+	if owner.matches(first) {
+		t.Fatal("accepted the wrong group")
+	}
+	owner.gid--
+	owner.uid++
+	if owner.matches(first) {
+		t.Fatal("accepted the wrong owner")
+	}
 	if err := export(); err != nil {
 		t.Fatal(err)
 	}
 	if again, _ := os.Stat(path); !os.SameFile(first, again) {
 		t.Fatal("an unchanged certificate was rewritten")
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := export(); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode() != 0600 {
+		t.Fatalf("certificate permissions were not restored: %v, %v", info, err)
 	}
 	current = testCertificatePEM(t)
 	if err := export(); err != nil {
@@ -294,5 +317,15 @@ func TestExportCertificateRewritesOnlyOnChange(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(path); !bytes.Equal(data, current) {
 		t.Fatal("a failed export changed the file")
+	}
+	target := path + ".target"
+	if err := os.Rename(path, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := export(); err == nil {
+		t.Fatal("accepted a symlink to an identical certificate")
 	}
 }

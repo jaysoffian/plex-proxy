@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"software.sslmate.com/src/go-pkcs12"
@@ -260,16 +261,31 @@ func exportTokens(fetch func() (tokenSet, error), destination string, options fi
 	return nil
 }
 
-// exportCertificate replaces the PEM file at destination with what fetch
-// returns. An unchanged certificate is not rewritten, so the proxy reloads
-// only on a renewal. On any failure the previous file is left as it was.
+func (options fileOptions) matches(info os.FileInfo) bool {
+	mode := os.FileMode(0600)
+	if options.mode != nil {
+		mode = *options.mode
+	}
+	if info.Mode() != mode {
+		return false
+	}
+	stat := info.Sys().(*syscall.Stat_t)
+	if options.chown {
+		return int(stat.Uid) == options.uid && int(stat.Gid) == options.gid
+	}
+	return int(stat.Uid) == os.Geteuid()
+}
+
+// exportCertificate replaces the PEM if its contents or permissions changed.
 func exportCertificate(fetch func() ([]byte, error), destination string, options fileOptions) error {
 	certificate, err := fetch()
 	if err != nil {
 		return err
 	}
-	if current, err := os.ReadFile(destination); err == nil && bytes.Equal(current, certificate) {
-		return nil
+	if info, err := os.Lstat(destination); err == nil && options.matches(info) && info.Size() == int64(len(certificate)) {
+		if current, err := os.ReadFile(destination); err == nil && bytes.Equal(current, certificate) {
+			return nil
+		}
 	}
 	if err := replaceFile(destination, certificate, options); err != nil {
 		return fmt.Errorf("cannot write the certificate: %w", err)

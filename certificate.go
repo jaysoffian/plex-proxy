@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/tls"
+	"io"
 	"log/slog"
 	"os"
 	"sync"
@@ -41,14 +42,23 @@ func loadCertificate(path string, logger *slog.Logger) (*reloadingCertificate, e
 }
 
 func (c *reloadingCertificate) load() error {
-	info, err := os.Stat(c.path)
+	file, err := os.Open(c.path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
 	if err != nil {
 		return err
 	}
 	if c.current != nil && unchanged(info, c.info) {
 		return nil
 	}
-	pair, err := tls.LoadX509KeyPair(c.path, c.path)
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return err
+	}
+	pair, err := tls.X509KeyPair(data, data)
 	if err != nil {
 		return err
 	}
