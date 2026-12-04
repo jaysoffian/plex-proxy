@@ -322,10 +322,6 @@ func (grants *sessionGrants) reserve(session string, token tokenDigest, peer, fa
 	}, true
 }
 
-func (grants *sessionGrants) allowed(session, peer, family string, tokens tokenSet) bool {
-	return grants.denial(session, peer, family, tokens) == ""
-}
-
 // denial returns "" when the grant permits the request and otherwise a fixed
 // label for the reason it does not.
 func (grants *sessionGrants) denial(session, peer, family string, tokens tokenSet) string {

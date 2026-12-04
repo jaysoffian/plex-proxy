@@ -77,7 +77,7 @@ func tokenBoolean(value string) (bool, error) {
 	}
 }
 
-func parseAccessTokens(data []byte) (tokenSet, int, int, error) {
+func parseAccessTokens(data []byte) (tokenSet, error) {
 	var document struct {
 		XMLName xml.Name `xml:"tokens"`
 		Tokens  []struct {
@@ -88,39 +88,37 @@ func parseAccessTokens(data []byte) (tokenSet, int, int, error) {
 		} `xml:"token"`
 	}
 	if xml.Unmarshal(data, &document) != nil || len(document.Tokens) == 0 {
-		return nil, 0, 0, errors.New("unexpected or empty access-token XML")
+		return nil, errors.New("unexpected or empty access-token XML")
 	}
 	tokens := make(tokenSet)
-	disabled := 0
 	for _, entry := range document.Tokens {
 		if entry.Disabled != "" {
 			isDisabled, err := tokenBoolean(entry.Disabled)
 			if err != nil {
-				return nil, 0, 0, err
+				return nil, err
 			}
 			if isDisabled {
-				disabled++
 				continue
 			}
 		}
 		if entry.Value == "" {
-			return nil, 0, 0, errors.New("access-token record has no token")
+			return nil, errors.New("access-token record has no token")
 		}
 		class := classShared
 		if entry.Invited == nil {
 			owned, err := tokenBoolean(entry.Owned)
 			if err != nil || !owned {
-				return nil, 0, 0, errors.New("unrecognized access-token ownership")
+				return nil, errors.New("unrecognized access-token ownership")
 			}
 			class = classOwner
 		}
 		digest := sha256.Sum256([]byte(entry.Value))
 		if previous, exists := tokens[digest]; exists && previous != class {
-			return nil, 0, 0, errors.New("conflicting access-token roles")
+			return nil, errors.New("conflicting access-token roles")
 		}
 		tokens[digest] = class
 	}
-	return tokens, len(document.Tokens), disabled, nil
+	return tokens, nil
 }
 
 func formattedTokenHashes(tokens tokenSet) string {
@@ -191,8 +189,7 @@ func fetchTokens(preferences string) (tokenSet, error) {
 	if err != nil {
 		return nil, err
 	}
-	hashes, _, _, err := parseAccessTokens(data)
-	return hashes, err
+	return parseAccessTokens(data)
 }
 
 // exportTokens replaces the hash file at destination with what fetch returns.

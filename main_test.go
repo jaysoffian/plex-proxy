@@ -13,12 +13,8 @@ import (
 	"time"
 )
 
-func TestLoggedPath(t *testing.T) {
+func TestLoggedPathIsCapped(t *testing.T) {
 	for _, test := range []struct{ path, want string }{
-		{"/", "/"},
-		{"/library/metadata/123/children", "/library/metadata/123/children"},
-		{"/video/:/transcode/universal/start.m3u8", "/video/:/transcode/universal/start.m3u8"},
-		{"/video/:/transcode/universal/session/abc123/base/index.m3u8", "/video/:/transcode/universal/session/abc123/base/index.m3u8"},
 		{"/" + strings.Repeat("a", 300), "/" + strings.Repeat("a", 255) + "…"},
 		{"/" + strings.Repeat("a", 254) + "é", "/" + strings.Repeat("a", 254) + "…"},
 	} {

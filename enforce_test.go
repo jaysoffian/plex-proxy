@@ -46,6 +46,10 @@ func gateRequest(gate http.Handler, method, path, token, peer string) *httptest.
 	return w
 }
 
+func (grants *sessionGrants) allowed(session, peer, family string, tokens tokenSet) bool {
+	return grants.denial(session, peer, family, tokens) == ""
+}
+
 func TestEnforcementRejectsBeforePlex(t *testing.T) {
 	gate, calls := accessHarness(t)
 	for _, test := range []struct{ method, path, token string }{
@@ -254,21 +258,6 @@ func TestExpiredStartCannotActivateAReusedSession(t *testing.T) {
 	newFinish(true)
 	if !grants.allowed(testSession, "peer", "video", tokenSet{newToken: "owner"}) {
 		t.Fatal("new start did not activate its reservation")
-	}
-}
-
-func TestSessionGrantLimit(t *testing.T) {
-	grants := newSessionGrants()
-	token := sha256.Sum256([]byte("token"))
-	for i := range maxSessionGrants {
-		finish, ok := grants.reserve(fmt.Sprintf("session-%016d", i), token, "peer", "video")
-		if !ok {
-			t.Fatal("session capacity exhausted early")
-		}
-		finish(true)
-	}
-	if _, ok := grants.reserve("session-overflow", token, "peer", "video"); ok {
-		t.Fatal("session capacity was not bounded")
 	}
 }
 

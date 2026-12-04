@@ -23,12 +23,12 @@ func TestParseServerAccessTokens(t *testing.T) {
 		fmt.Fprintf(&xml, `<token token="shared-%d" type="server" owned="0" createdAt="1"><invited id="1"/><sections><section key="1"/></sections></token>`, i)
 	}
 	xml.WriteString("</tokens>")
-	hashes, count, disabled, err := parseAccessTokens([]byte(xml.String()))
+	hashes, err := parseAccessTokens([]byte(xml.String()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if count != 21 || disabled != 0 || len(hashes) != 21 {
-		t.Fatalf("count=%d disabled=%d hashes=%d", count, disabled, len(hashes))
+	if len(hashes) != 21 {
+		t.Fatalf("hashes=%d", len(hashes))
 	}
 	for i := range 15 {
 		if hashes[sha256.Sum256([]byte(fmt.Sprintf("owner-%d", i)))] != "owner" {
@@ -49,9 +49,9 @@ func TestDisabledAndDuplicateAccessTokens(t *testing.T) {
         <token token="revoked" owned="1" tokenDisabled="true"/>
         <token token="disabled" owned="1" tokenDisabled="1"/>
     </tokens>`)
-	hashes, count, disabled, err := parseAccessTokens(data)
-	if err != nil || count != 4 || disabled != 2 || len(hashes) != 1 {
-		t.Fatalf("hashes=%v count=%d disabled=%d err=%v", hashes, count, disabled, err)
+	hashes, err := parseAccessTokens(data)
+	if err != nil || len(hashes) != 1 {
+		t.Fatalf("hashes=%v err=%v", hashes, err)
 	}
 	if hashes[sha256.Sum256([]byte("browser"))] != "owner" {
 		t.Fatal("missing enabled browser token")
@@ -102,10 +102,11 @@ func TestExportTokens(t *testing.T) {
 	if err := exportDirectly(t, outputPath, tokenFileOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	hashes, err := loadTokens(outputPath)
+	snapshot, err := readTokenSnapshot(outputPath)
 	if err != nil {
 		t.Fatal(err)
 	}
+	hashes := snapshot.hashes
 	if len(hashes) != 2 || hashes[sha256.Sum256([]byte("browser-secret"))] != "owner" || hashes[sha256.Sum256([]byte("family-secret"))] != "shared" {
 		t.Fatal("exported hashes cannot be classified correctly by the proxy")
 	}

@@ -92,14 +92,6 @@ func readTokenSnapshot(path string) (*tokenSnapshot, error) {
 	return &tokenSnapshot{hashes: hashes, info: info}, nil
 }
 
-func loadTokens(path string) (tokenSet, error) {
-	snapshot, err := readTokenSnapshot(path)
-	if err != nil {
-		return nil, err
-	}
-	return snapshot.hashes, nil
-}
-
 func openTokenStore(path string) (*tokenStore, error) {
 	snapshot, err := readTokenSnapshot(path)
 	if err != nil {
