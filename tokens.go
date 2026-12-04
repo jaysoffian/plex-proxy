@@ -131,9 +131,7 @@ func (store *tokenStore) reload() (bool, error) {
 	return true, nil
 }
 
-// watch reloads the token file as it changes. A positive maxAge also reports
-// when the exporter has stopped replacing the file, because revocations and
-// new clients then no longer reach the proxy.
+// watch reloads the token file as it changes.
 func (store *tokenStore) watch(ctx context.Context, interval time.Duration, logger *slog.Logger) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()

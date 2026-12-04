@@ -16,8 +16,9 @@ command_args="
     -tokens /etc/plexproxy/tokens.txt
     -log-dir /var/log/plexproxy
 "
-command_background=true
-pidfile="/run/${RC_SVCNAME}.pid"
+# plexproxy exits when its proxy process does; supervise-daemon restarts it.
+supervisor=supervise-daemon
+respawn_delay=5
 
 depend() {
 	# "plex" is the PMS service. Needing it stops and restarts plexproxy with

@@ -413,8 +413,7 @@ func (gate *accessGate) reject(w http.ResponseWriter, r *http.Request, status in
 func isSuccess(status int) bool { return status >= 200 && status < 300 }
 
 func (gate *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	tokens := gate.tokens.tokens()
-	found := classify(r, tokens)
+	found, tokens := recordOf(r).inspect(r, gate.tokens.tokens)
 	readOnly := r.Method == http.MethodGet || r.Method == http.MethodHead
 	switch {
 	case found.class == classMalformed || found.class == classAmbiguous:
@@ -444,9 +443,13 @@ func (gate *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveAuthorized forwards a request that carries a valid token, unless its
-// path is outside the documented API. A playback start additionally reserves
+// path is outside the documented API or could resolve to something outside it. A playback start additionally reserves
 // tokenless access to that session's media.
 func (gate *accessGate) serveAuthorized(w http.ResponseWriter, r *http.Request, found credential) {
+	if hasDotSegment(r.URL.EscapedPath()) {
+		gate.reject(w, r, http.StatusBadRequest, "path_traversal")
+		return
+	}
 	if !knownPath(r.URL.Path) {
 		gate.reject(w, r, http.StatusNotFound, "invalid_path")
 		return

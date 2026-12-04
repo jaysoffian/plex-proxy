@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"net/url"
+	"strings"
+)
 
 // documentedPrefixes are the path prefixes of Plex's published Media Server
 // API (reference version 1.2.5, https://developer.plex.tv/pms/). Legacy
@@ -62,4 +65,24 @@ func knownPath(path string) bool {
 		hasPathPrefix(path, documentedPrefixes) ||
 		hasPathPrefix(path, observedPrefixes) ||
 		strings.HasPrefix(path, "/tv.plex.providers.epg.") // per-device guide providers
+}
+
+// hasDotSegment reports whether an escaped request path holds a "." or ".."
+// segment, written literally or percent-encoded, or hidden behind an encoded
+// slash or backslash. knownPath matches prefixes, so such a path could name
+// something outside them once Plex resolved it. A path that cannot be decoded
+// is treated the same way.
+func hasDotSegment(escapedPath string) bool {
+	for raw := range strings.SplitSeq(escapedPath, "/") {
+		segment, err := url.PathUnescape(raw)
+		if err != nil {
+			return true
+		}
+		for piece := range strings.FieldsFuncSeq(segment, func(r rune) bool { return r == '/' || r == '\\' }) {
+			if piece == "." || piece == ".." {
+				return true
+			}
+		}
+	}
+	return false
 }

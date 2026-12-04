@@ -176,12 +176,16 @@ func serveProxy(ctx context.Context, options proxyOptions, access, logger *slog.
 		handler = newAccessGate(handler, tokens, identity)
 	}
 
+	certificate, err := loadCertificate(options.cert, options.key, logger)
+	if err != nil {
+		return err
+	}
 	server := &http.Server{
 		Handler:           withAccessLog(handler, tokens.tokens, access),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    64 << 10,
-		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12},
+		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: certificate.get},
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 	}
 	listener, err := net.Listen("tcp", options.listen)
@@ -206,7 +210,7 @@ func serveProxy(ctx context.Context, options proxyOptions, access, logger *slog.
 			server.Close()
 		}
 	}()
-	err = server.ServeTLS(limitPerAddress(listener, options.connectionLimit), options.cert, options.key)
+	err = server.ServeTLS(limitPerAddress(listener, options.connectionLimit), "", "")
 	if !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

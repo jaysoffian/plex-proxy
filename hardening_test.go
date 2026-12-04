@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -357,5 +358,40 @@ func TestPathRestriction(t *testing.T) {
 	}
 	if w := gateRequest(gate, "GET", startPath, "shared-secret", "203.0.113.1"); w.Code != 200 {
 		t.Fatal("restriction broke playback start")
+	}
+}
+
+func TestDotSegmentsCannotLeaveADocumentedPath(t *testing.T) {
+	for path, want := range map[string]bool{
+		"/library/../player/timeline": true, "/library/%2e%2e/player": true, "/library/.%2E/player": true,
+		"/library/./sections": true, "/library/..": true, "/library/x%2F..%2Fplayer": true,
+		"/library/x%5C..%5Cplayer": true, "/library/%zz": true,
+		"/library/sections/1/all": false, "/library/parts/1/2/It%27s...mkv": false, "/library/parts/1/2/.hidden": false,
+		"/library/metadata/plex%3A%2F%2Fshow%2F5d9c": false, "/library/sections/": false, "/": false,
+	} {
+		if got := hasDotSegment(path); got != want {
+			t.Errorf("hasDotSegment(%q) = %t, want %t", path, got, want)
+		}
+	}
+	gate, calls := accessHarness(t)
+	for _, path := range []string{"/library/../player/timeline", "/library/%2e%2e/player/timeline", "/library/x%2f..%2f..%2fplayer"} {
+		if w := gateRequest(gate, "GET", path, "owner-secret", "203.0.113.1"); w.Code != 400 {
+			t.Errorf("%s returned %d", path, w.Code)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatal("a path with dot segments reached Plex")
+	}
+}
+
+func TestIPv6ClientsAreLimitedByNetwork(t *testing.T) {
+	for address, want := range map[string]string{
+		"203.0.113.7": "203.0.113.7", "::ffff:203.0.113.7": "203.0.113.7",
+		"2001:db8:1:2:3:4:5:6": "2001:db8:1:2::", "2001:db8:1:2::9": "2001:db8:1:2::",
+		"2001:db8:1:3::9": "2001:db8:1:3::", "fe80::1%eth0": "fe80::",
+	} {
+		if got := limitedAddress(netip.MustParseAddr(address)).String(); got != want {
+			t.Errorf("limitedAddress(%s) = %s, want %s", address, got, want)
+		}
 	}
 }

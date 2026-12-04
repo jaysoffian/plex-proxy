@@ -35,6 +35,10 @@ func proxyAccount(name string) (*syscall.Credential, tokenFileOptions, error) {
 	return credential, tokenFileOptions{uid: os.Geteuid(), gid: int(gid), chown: true, mode: &mode}, nil
 }
 
+// staleReminder is how often a refresh that keeps failing is reported again.
+// Until it recovers, revocations and new clients do not reach the proxy.
+const staleReminder = time.Hour
+
 // stopGrace is how long the proxy gets to shut down before it is killed. The
 // proxy itself allows open requests five seconds.
 const stopGrace = 15 * time.Second
@@ -45,16 +49,26 @@ const stopGrace = 15 * time.Second
 func supervise(ctx context.Context, export func() error, interval time.Duration, tokenFile string, child *exec.Cmd, logger *slog.Logger) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	// Report a failure once, and again only if the reason changes, so an
-	// outage does not add a line every interval.
+	// Report a failure once, then only when the reason changes or every
+	// staleReminder, so an outage does not add a line every interval.
 	failure := ""
+	var failingSince, reported time.Time
 	refresh := func() {
 		err := export()
+		now := time.Now()
 		switch {
-		case err != nil && err.Error() != failure:
-			logger.Warn("token refresh failed; keeping the current list", "error", err)
 		case err == nil && failure != "":
 			logger.Info("token refresh recovered")
+		case err == nil:
+		case failure == "":
+			failingSince, reported = now, now
+			logger.Warn("token refresh failed; keeping the current list", "error", err)
+		case err.Error() != failure:
+			reported = now
+			logger.Warn("token refresh failed; keeping the current list", "error", err)
+		case now.Sub(reported) >= staleReminder:
+			reported = now
+			logger.Warn("token refresh still failing; the list is stale", "error", err, "since", failingSince.Format(time.RFC3339))
 		}
 		if failure = ""; err != nil {
 			failure = err.Error()

@@ -8,6 +8,7 @@ import (
 
 // perAddressListener caps concurrent connections from one address so a single
 // source cannot hold every file descriptor. It does not stop a distributed flood.
+// An IPv6 client is counted by its /64, since one client usually has all of it.
 type perAddressListener struct {
 	net.Listener
 	limit int
@@ -23,6 +24,15 @@ func limitPerAddress(listener net.Listener, limit int) net.Listener {
 	return &perAddressListener{Listener: listener, limit: limit, counts: make(map[netip.Addr]int)}
 }
 
+// limitedAddress is the address a connection is counted under.
+func limitedAddress(address netip.Addr) netip.Addr {
+	address = address.Unmap().WithZone("")
+	if address.Is6() {
+		return netip.PrefixFrom(address, 64).Masked().Addr()
+	}
+	return address
+}
+
 func (l *perAddressListener) Accept() (net.Conn, error) {
 	for {
 		conn, err := l.Listener.Accept()
@@ -32,7 +42,7 @@ func (l *perAddressListener) Accept() (net.Conn, error) {
 		// An unparseable peer shares the zero address and so one allowance.
 		var address netip.Addr
 		if peer, err := netip.ParseAddrPort(conn.RemoteAddr().String()); err == nil {
-			address = peer.Addr().Unmap().WithZone("")
+			address = limitedAddress(peer.Addr())
 		}
 		l.mu.Lock()
 		admitted := l.counts[address] < l.limit

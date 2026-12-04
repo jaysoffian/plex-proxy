@@ -30,17 +30,17 @@ The proxy keeps up to 1,024 playback grants in memory. A grant expires after 10 
 
 ## Path restrictions
 
-The proxy rejects otherwise valid requests to unknown paths with `404 Not Found` (see `policy.go`). Such rejected requests appear in the access log with `reason=invalid_path`.
+The proxy rejects otherwise valid requests to unknown paths with `404 Not Found` (see `policy.go`). Such rejected requests appear in the access log with `reason=invalid_path`. A path containing a `.` or `..` segment, literal or percent-encoded, is rejected with `400 Bad Request` and `reason=path_traversal`.
 
 ## IP address restrictions
 
 The proxy requires PMS to enforce authorization for requests that pass through the proxy. Before it listens, the proxy sends PMS a tokenless request for `/library/sections` and expects `401 Unauthorized`. While PMS is unreachable or still starting, the proxy waits and retries every five seconds. If PMS doesn't reply 401, the proxy exits with an error: "PMS served a proxied request without a token". (This should not normally happen, but could possibly be due to an overly broad "List of IP addresses and networks that are allowed without auth" setting. In any case, the check is to ensure that the proxy itself can't be used to bypass PMS's own auth.)
 
-The proxy replaces `X-Forwarded-For` with the client's address and removes client-supplied `Forwarded`, `X-Forwarded-*` and `X-Real-IP` headers. It accepts at most 64 concurrent connections per client address.
+The proxy replaces `X-Forwarded-For` with the client's address and removes client-supplied `Forwarded`, `X-Forwarded-*` and `X-Real-IP` headers. It accepts at most 64 concurrent connections per client IPv4 address or IPv6 /64.
 
 ## Token freshness
 
-The token cache is refreshed from `plex.tv` once a minute. New clients may have to wait that long to access the server. Revoked tokens may continue to work as long. If a token refresh fails, the proxy keeps using the previously stored tokens.
+The token cache is refreshed from `plex.tv` once a minute. New clients may have to wait that long to access the server. Revoked tokens may continue to work as long. If a token refresh fails, the proxy keeps using the previously stored tokens, and `error.log` repeats the failure hourly until it recovers.
 
 ## Log only mode
 
@@ -80,12 +80,13 @@ Rejection reasons:
 | `unknown_token` | A token that is not in the token list |
 | `ambiguous`, `malformed` | Repeated or conflicting tokens; unparseable query string |
 | `invalid_path` | Valid token, but the path is outside Plex's documented API |
+| `path_traversal` | Valid token, but the path has a `.` or `..` segment |
 | `invalid_session` | Playback start without a usable session ID |
 | `session_…` | Tokenless session request with a disallowed method, query, encoding, ID, depth or file name |
 | `no_grant`, `grant_expired`, `grant_pending` | No live playback session with that ID |
 | `grant_address`, `grant_media_type`, `grant_token_revoked` | The session exists but was started from another address, for another media type, or with a token since revoked |
 
-`error.log` has everything that is not a request: startup (`msg=listening`), waiting for PMS, token reloads and refresh failures, TLS handshake errors, failures to reach PMS, and shutdown.
+`error.log` has everything that is not a request: startup (`msg=listening`), waiting for PMS, token reloads and refresh failures, certificate reloads, TLS handshake errors, failures to reach PMS, and shutdown.
 
 Tokens are never logged.
 
@@ -138,4 +139,4 @@ Ensure your PMS is reachable only through the proxy:
 
 PMS will report "Not available outside your network". That status describes its own Remote Access feature and is expected.
 
-The proxy has not been tested using Plex's `*.plex.direct` certificates and addresses. Use your own hostname and certificate. The proxy loads your certificate at startup and must be restarted after renewing.
+The proxy has not been tested using Plex's `*.plex.direct` certificates and addresses. Use your own hostname and certificate. The proxy picks up a renewed certificate within a minute, without a restart.

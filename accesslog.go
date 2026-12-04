@@ -26,6 +26,8 @@ const (
 type requestRecord struct {
 	id       uint64
 	started  time.Time
+	tokens   tokenSet    // the token list this request was judged against
+	found    *credential // what classify concluded; nil until inspect
 	result   string
 	reason   string // why a request was rejected
 	session  string // transcode session a playback start named
@@ -35,6 +37,17 @@ type requestRecord struct {
 		after  time.Duration // time until Plex's response headers
 		failed string        // why no response came back from Plex
 	}
+}
+
+// inspect classifies the request's credential once, so the access gate and the
+// access log agree even if the token list is replaced in between.
+func (record *requestRecord) inspect(r *http.Request, tokens func() tokenSet) (credential, tokenSet) {
+	if record.found == nil {
+		record.tokens = tokens()
+		found := classify(r, record.tokens)
+		record.found = &found
+	}
+	return *record.found, record.tokens
 }
 
 type recordKeyType struct{}
@@ -87,7 +100,7 @@ func withAccessLog(next http.Handler, tokens func() tokenSet, access *slog.Logge
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		record := &requestRecord{id: sequence.Add(1), started: time.Now(), result: resultForwarded}
 		r = r.WithContext(context.WithValue(r.Context(), recordKeyType{}, record))
-		found := classify(r, tokens())
+		found, _ := record.inspect(r, tokens)
 		writer := &countingWriter{ResponseWriter: w}
 		defer func() {
 			failure := recover()
