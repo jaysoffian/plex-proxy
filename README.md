@@ -117,15 +117,25 @@ Options:
 
 ## Deployment example (Alpine Linux with OpenRC)
 
-Build with `make linux` for x86-64 or `make linux ARCH=arm64` for ARM64. Run `make check` for local tests.
+[deploy-alpine.sh](deploy-alpine.sh) builds the Linux binary locally and installs it and [plexproxy.initd](plexproxy.initd) over one SSH connection. Use a hostname or SSH alias that logs in as root. The build defaults to x86-64. For ARM64, set `ARCH=arm64` or pass `arm64` after the hostname. The positional argument takes precedence.
 
-This example runs `plexproxy` and PMS on the same Alpine Linux host. The OpenRC service runs `plexproxy` listening on port 32443. It forwards to `http://127.0.0.1:32400`. Set `-upstream` in the init script if PMS is elsewhere. The main process is started as `root`; it runs the proxy process as the `plexproxy` user and the token fetcher as the owner of `Preferences.xml`.
+The supplied OpenRC script listens on port 32443 and forwards to PMS at `http://127.0.0.1:32400`. The main process starts as root, runs the proxy as the `plexproxy` user and fetches tokens as the owner of `Preferences.xml`. Before deploying, adjust `-preferences`, `-upstream` and the `plex` service dependency in the repository’s init script to match your installation. Each deployment installs that copy.
 
-The init script needs an OpenRC service named `plex`, so stopping or restarting PMS does the same to `plexproxy`. Change that name in `depend()` to match your PMS service, or remove it if PMS runs on another host.
+For initial setup, replace `plex` with your SSH destination and run:
 
-1. Install the binary as `/usr/local/bin/plexproxy`. Install the executable init script as `/etc/init.d/plexproxy`.
-2. Create the `plexproxy` system user and group. Create `/etc/plexproxy` as `root:plexproxy` (mode `0750`) and place `fullchain.pem` and `privkey.pem` there with the same ownership and mode `0640`. The certificate must be valid for the advertised PMS hostname.
-3. With PMS running, set `-preferences` in the init script to point to your `Preferences.xml`. Start `plexproxy` with `rc-service plexproxy start` and check for `msg=listening mode=enforcing` in `/var/log/plexproxy/error.log`. Use `rc-update add plexproxy default` to enable the service at boot.
+```sh
+./deploy-alpine.sh setup plex
+```
+
+This creates the service account and directories, installs the binary at `/usr/local/bin/plexproxy` and the init script at `/etc/init.d/plexproxy`, and enables the service at boot. Place `fullchain.pem` and `privkey.pem` in `/etc/plexproxy` with ownership `root:plexproxy` and mode `0640`. The certificate must be valid for the advertised PMS hostname. With PMS running, start the proxy on the host with `rc-service plexproxy start` and check for `msg=listening mode=enforcing` in `/var/log/plexproxy/error.log`.
+
+For subsequent updates, run:
+
+```sh
+./deploy-alpine.sh deploy plex
+```
+
+This replaces both files, restarts the proxy so its supervisor and children use the new binary, and checks the OpenRC service status. Restarting briefly interrupts active proxy connections.
 
 ## Network Configuration
 
