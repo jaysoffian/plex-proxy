@@ -1,36 +1,32 @@
 #!/bin/sh
-# Deploy plexproxy to Alpine Linux with OpenRC. Replace "plex" in the example
-# with an SSH destination that logs in as root. The local build defaults to
-# x86-64. For ARM64, set ARCH=arm64 or pass arm64 after the hostname.
-# The command-line architecture overrides ARCH.
 #
-# Before deploying, review plexproxy.initd in this checkout. Each deploy installs
-# that copy. Check the Preferences.xml path, the upstream PMS address (default
-# 127.0.0.1:32400), the listen port (32443), and the OpenRC dependency on plex.
+# Usage: ./deploy-alpine.sh <host>
 #
-# For initial installation and updates, run ./deploy-alpine.sh plex.
-# On a fresh host, the script creates the account and /etc/plexproxy. Place
-# fullchain.pem and privkey.pem there with owner root:plexproxy and mode 0640.
-# The certificate must cover the advertised PMS hostname.
+# Deploy plexproxy to Alpine Linux with OpenRC. This script must be able to ssh
+# into the target host as root. The target host is assumed to be x86-64. For
+# ARM64, use `ARCH=arm64 ./deploy-alpine.sh <host>`.
 #
-# Each deployment installs the binary and init script and enables the service
-# at boot. When both TLS files exist, it restarts the service and checks OpenRC
-# status. Restarting interrupts active connections.
+# Before deploying, review plexproxy.initd in this checkout.
+#
+# On a fresh host, this script creates the `plexproxy` user and `/etc/plexproxy`
+# directory. Place your PMS `fullchain.pem` and `privkey.pem` TLS files there
+# with owner root:plexproxy and mode 0640. The certificate must be compatible
+# with the advertised PMS hostname.
+#
+# Each run of this script installs the `plexproxy` binary and `plexproxy.initd`
+# script and enables the `plexproxy` service. When both TLS files exist, it
+# restarts the service and checks its status.
 set -eu
 
 usage() {
-    echo "Usage: $0 HOST [amd64|arm64]" >&2
+    echo "Usage: $0 HOST" >&2
     exit 2
 }
 
-[ "$#" -ge 1 ] && [ "$#" -le 2 ] || usage
+[ "$#" -eq 1 ] || usage
 host=$1
 case "$host" in ""|-*) usage ;; esac
-case "${2:-${ARCH:-amd64}}" in
-    amd64|x86_64|x86-64) arch=amd64 ;;
-    arm64|aarch64) arch=arm64 ;;
-    *) usage ;;
-esac
+arch="${ARCH:-amd64}"
 
 cd "$(dirname "$0")"
 make linux ARCH="$arch"
