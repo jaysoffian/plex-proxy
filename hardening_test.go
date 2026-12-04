@@ -158,15 +158,18 @@ func TestUpstreamMustRequireAuthentication(t *testing.T) {
 	var status atomic.Int64
 	client, target := upstreamStub(t, &status)
 	status.Store(401)
-	if identity, err := checkUpstream(client, target); err != nil || !strings.Contains(string(identity), `version="1.2.3"`) {
+	if identity, err := checkUpstream(client, target, true); err != nil || !strings.Contains(string(identity), `version="1.2.3"`) {
 		t.Fatalf("protected upstream rejected: %v", err)
 	}
+	if identity, err := checkUpstream(client, target, false); err != nil || identity != nil {
+		t.Fatalf("log-only probe returned identity %q, error %v", identity, err)
+	}
 	status.Store(200)
-	if _, err := checkUpstream(client, target); !errors.Is(err, errUpstreamOpen) {
+	if _, err := checkUpstream(client, target, true); !errors.Is(err, errUpstreamOpen) {
 		t.Fatalf("open upstream accepted: %v", err)
 	}
 	status.Store(503)
-	if _, err := checkUpstream(client, target); err == nil || errors.Is(err, errUpstreamOpen) {
+	if _, err := checkUpstream(client, target, true); err == nil || errors.Is(err, errUpstreamOpen) {
 		t.Fatalf("unready upstream misreported: %v", err)
 	}
 }

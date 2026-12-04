@@ -35,12 +35,12 @@ var errUpstreamOpen = errors.New("PMS served a proxied request without a token")
 const probeClient = "8.8.8.8"
 
 // checkUpstream confirms that Plex demands a token for a request forwarded
-// from an outside client, then returns the public identity document to serve
+// from an outside client and optionally fetches the public identity to serve
 // locally. The probe carries X-Forwarded-For like every request the proxy
 // forwards, because Plex judges a forwarded request by that address rather
 // than by the proxy's own. It runs once, at startup; restart plexproxy after
 // upgrading or reconfiguring Plex.
-func checkUpstream(client *http.Client, target *url.URL) ([]byte, error) {
+func checkUpstream(client *http.Client, target *url.URL, needIdentity bool) ([]byte, error) {
 	probeURL := *target
 	probeURL.Path, probeURL.RawPath, probeURL.RawQuery = "/library/sections", "", ""
 	probe, err := http.NewRequest(http.MethodGet, probeURL.String(), nil)
@@ -60,7 +60,10 @@ func checkUpstream(client *http.Client, target *url.URL) ([]byte, error) {
 	case response.StatusCode != http.StatusUnauthorized:
 		return nil, fmt.Errorf("Plex authentication probe returned HTTP %d, want 401", response.StatusCode)
 	}
-	return cacheIdentity(client, target)
+	if needIdentity {
+		return cacheIdentity(client, target)
+	}
+	return nil, nil
 }
 
 // waitForUpstream retries until Plex is reachable and verified. It gives up

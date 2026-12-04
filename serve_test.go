@@ -173,13 +173,16 @@ func TestServeProxyRefusesAnOpenPlex(t *testing.T) {
 		t.Fatal(err)
 	}
 	options := proxyOptions{listen: freeAddress(t), upstream: target, tokenFile: tokenPath, headerTimeout: time.Second}
-	err := serveProxy(t.Context(), options, slog.New(slog.DiscardHandler), slog.New(slog.DiscardHandler))
-	if !errors.Is(err, errUpstreamOpen) {
-		t.Fatalf("enforced in front of an open Plex: %v", err)
-	}
-	if connection, err := net.DialTimeout("tcp", options.listen, time.Second); err == nil {
-		connection.Close()
-		t.Fatal("listened despite an open Plex")
+	for _, logOnly := range []bool{false, true} {
+		options.logOnly = logOnly
+		err := serveProxy(t.Context(), options, slog.New(slog.DiscardHandler), slog.New(slog.DiscardHandler))
+		if !errors.Is(err, errUpstreamOpen) {
+			t.Fatalf("logOnly=%t: expected open Plex error, got %v", logOnly, err)
+		}
+		if connection, err := net.DialTimeout("tcp", options.listen, time.Second); err == nil {
+			connection.Close()
+			t.Fatal("listened despite an open Plex")
+		}
 	}
 }
 

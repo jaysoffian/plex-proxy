@@ -204,17 +204,17 @@ func serveProxy(ctx context.Context, options proxyOptions, access, logger *slog.
 	}
 	go tokens.watch(ctx, time.Second, logger)
 
+	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	check := func() ([]byte, error) { return checkUpstream(client, options.upstream, !options.logOnly) }
+	identity, err := waitForUpstream(ctx, check, 5*time.Second, logger)
+	if ctx.Err() != nil {
+		return nil // asked to stop while still waiting for Plex
+	}
+	if err != nil {
+		return err
+	}
 	handler := newProxy(options.upstream, options.headerTimeout, logger)
 	if !options.logOnly {
-		client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
-		check := func() ([]byte, error) { return checkUpstream(client, options.upstream) }
-		identity, err := waitForUpstream(ctx, check, 5*time.Second, logger)
-		if ctx.Err() != nil {
-			return nil // asked to stop while still waiting for Plex
-		}
-		if err != nil {
-			return err
-		}
 		handler = newAccessGate(handler, tokens, identity)
 	}
 

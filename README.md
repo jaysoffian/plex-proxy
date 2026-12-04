@@ -19,6 +19,12 @@ The proxy runs as three processes in order to separate privileges:
 
 Though `plexproxy` is designed to be started as root, it may be run as an unprivileged user. In this case, all three processes will run as that same unprivileged user which must be able to read `Preferences.xml`. This is less secure.
 
+### Startup
+
+- The supervisor waits until both `tokens.txt` and `certificate.pem` are available before starting the proxy.
+
+- **The proxy requires PMS to enforce authorization for requests forwarded through the proxy**. Before it listens, the proxy sends PMS a tokenless request for `/library/sections`. The proxy retries every five seconds until it receives a 2xx or "401 Unauthorized" reply. Unless that reply is a "401 Unauthorized", the proxy exits with an error: "PMS served a proxied request without a token". (This should not normally happen, but could possibly be due to an overly broad "List of IP addresses and networks that are allowed without auth" setting. In any case, the check is to ensure that the proxy itself can't be used to bypass PMS's own auth.)
+
 ## Request handling
 
 For a normal request, such as browsing a library, the client sends its credential as `X-Plex-Token` in a header or URL query parameter. The proxy hashes the token and compares it with the list of locally cached client token hashes. A valid token allows the request to be proxied to your PMS which still performs all its normal authentication and authorization checks. Otherwise, the proxy blocks the request. The proxy also rejects malformed query strings, repeated or conflicting token values, and token parameters spelled any way other than the literal `X-Plex-Token`.
@@ -39,10 +45,6 @@ The proxy replaces `X-Forwarded-For` with the client's address and removes clien
 ## Path restrictions
 
 The proxy rejects otherwise valid requests to unknown paths with `404 Not Found` (see `policy.go`). Such rejected requests appear in the access log with `reason=invalid_path`. A path containing a `.` or `..` segment, literal or percent-encoded, is rejected with `400 Bad Request` and `reason=path_traversal`.
-
-## Server auth required
-
-The proxy requires PMS to enforce authorization for requests that pass through the proxy. Before it listens, the proxy sends PMS a tokenless request for `/library/sections` and expects `401 Unauthorized`. While PMS is unreachable or still starting, the proxy waits and retries every five seconds. If PMS doesn't reply 401, the proxy exits with an error: "PMS served a proxied request without a token". (This should not normally happen, but could possibly be due to an overly broad "List of IP addresses and networks that are allowed without auth" setting. In any case, the check is to ensure that the proxy itself can't be used to bypass PMS's own auth.)
 
 ## Token freshness
 
