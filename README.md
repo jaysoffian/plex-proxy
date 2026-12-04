@@ -6,7 +6,7 @@
 
 The proxy runs as three processes in order to separate privileges:
 
-1. Supervisor. The main process which starts the next two. It writes the token, certificate, and log files. This process will normally run as root, allowing it to run the other processes as separate unprivileged users.
+1. Supervisor. The main process which starts the next two. It writes the token, certificate, and log files. This process will normally run as root[^1], allowing it to run the other processes as separate unprivileged users.
 
 2. Fetcher. Once a minute, the supervisor runs the fetcher twice in a row to perform two separate tasks:
 
@@ -17,50 +17,70 @@ The proxy runs as three processes in order to separate privileges:
    
 3. Proxy. This process performs the actual request validation and proxying. The supervisor runs this process as the specified `-user <user>`. This process needs only to read the TLS and token files. It does not hold (and should not be able to access) the PMS server credential.
 
-Though `plexproxy` is designed to be started as root, it may be run as an unprivileged user. In this case, all three processes will run as that same unprivileged user which must be able to read `Preferences.xml`. This is less secure.
+[^1]: Though `plexproxy` is designed to be started as root, it may be run as an unprivileged user. In this case, all three processes will run as that same unprivileged user which must be able to read `Preferences.xml`. This is less secure.
 
 ### Startup
 
-- The supervisor waits until both `tokens.txt` and `certificate.pem` are available before starting the proxy.
+1. The supervisor waits for the token and certificate files, then starts the proxy.
+2. The proxy checks that PMS enforces authorization for requests that pass through the proxy[^2].
+3. The proxy fetches `/identity`, caches the public fields, and starts listening.
 
-- **The proxy requires PMS to enforce authorization for requests forwarded through the proxy**. Before it listens, the proxy sends PMS a tokenless request for `/library/sections`. The proxy retries every five seconds until it receives a 2xx or "401 Unauthorized" reply. Unless that reply is a "401 Unauthorized", the proxy exits with an error: "PMS served a proxied request without a token". (This should not normally happen, but could possibly be due to an overly broad "List of IP addresses and networks that are allowed without auth" setting. In any case, the check is to ensure that the proxy itself can't be used to bypass PMS's own auth.)
+[^2]: Otherwise, the proxy exits with "PMS served a proxied request without a token". This should not normally happen, but could possibly be due to an overly broad "List of IP addresses and networks that are allowed without auth" setting. In any case, the check is to ensure that the proxy itself can't be used to bypass PMS's own auth.
 
 ## Request handling
 
-For a normal request, such as browsing a library, the client sends its credential as `X-Plex-Token` in a header or URL query parameter. The proxy hashes the token and compares it with the list of locally cached client token hashes. A valid token allows the request to be proxied to your PMS which still performs all its normal authentication and authorization checks. Otherwise, the proxy blocks the request. The proxy also rejects malformed query strings, repeated or conflicting token values, and token parameters spelled any way other than the literal `X-Plex-Token`.
+To browse a library, a Plex client sends its token in the `X-Plex-Token` header or query parameter. The proxy checks the token against its cached token hashes and the request path against the Plex API paths it recognizes. If both checks pass, it forwards the request to PMS. PMS still performs its normal authorization and access checks.
 
-The proxy replies to certain tokenless requests directly (i.e. w/o proxying to the server):
+The proxy rejects malformed query strings, repeated or conflicting tokens, alternate spellings of `X-Plex-Token`, and requests to malformed or unknown paths. The proxy strips client-supplied `Forwarded`, `X-Forwarded-*` and `X-Real-IP` headers and sets `X-Forwarded-For` to the client's address.
 
-- `GET` or `HEAD` requests to `/identity`. The proxy fetches `/identity` from PMS once at startup and makes a copy retaining only the public fields, which it uses to reply to `/identity` requests. Restart the proxy after upgrading PMS so the proxy reports the correct server version.
-- `GET` and `HEAD` requests to `/`, `/web`, `/web/`, or `/web/index.html` are redirected to `https://app.plex.tv/desktop/`.
-- `OPTIONS` preflight requests. These ask whether a browser may send a follow-up request. The proxy sets CORS headers for `https://app.plex.tv` and pages on the same HTTPS origin as itself.
-- All other requests receive `403 Forbidden` from the proxy unless they qualify for the playback exception discussed next.
+Without a token, non-playback requests (see [Playback without a token](#playback-without-a-token)) are forbidden except for three kinds of requests the proxy answers itself:
 
-Playback has one forwarding exception. When PMS converts video or audio for playback (transcoding), a client can start playback with a token and a session ID, then fetch the playlist and chunks of media without resending the token. Once PMS accepts an authenticated start, the proxy grants temporary access to those requests. It forwards only `GET` and `HEAD` requests for files inside the playback session's own transcoding directory, from the same source IP and for the same video or audio type. Any path that could leave the directory (`.` or `..` segments, empty segments, encoded slashes, backslashes or non-ASCII characters) is refused. The query string may hold only `X-Plex-*` client parameters. (A client whose IP address changes loses access until it restarts playback.)
+- `GET` or `HEAD` on `/identity` return the cached identity document or its HTTP headers. Restart the proxy after upgrading PMS so it reports the new server version.
+- `GET` or `HEAD` on `/`, `/web`, `/web/`, or `/web/index.html` redirect to `https://app.plex.tv/desktop/`.
+- `OPTIONS` returns CORS headers for `https://app.plex.tv` and pages on the proxy's own HTTPS origin.
 
-The proxy keeps up to 1,024 playback grants in memory. A grant expires after 10 minutes of inactivity or 12 hours total, or if the token is removed from the proxy's token list. Transfers and WebSockets that are already open continue. A request with a valid token is always forwarded; when the table is full or another token holds the session, only the tokenless follow-up access is blocked.
+### Playback without a token
 
-The proxy replaces `X-Forwarded-For` with the client's address and removes client-supplied `Forwarded`, `X-Forwarded-*` and `X-Real-IP` headers.
+When PMS transcodes a movie or a song, the player sends its token and a session ID to start playback. Some players then request the playlist and media chunks without sending the token again. Once PMS accepts the start request, the proxy remembers the session so those requests can get through.
 
-## Path restrictions
+The player must use the same IP address and request files from the same audio or video session. If its IP address changes, it must restart playback to continue without a token. Only `GET` and `HEAD` are allowed, and any query parameters must be `X-Plex-*` client parameters. The proxy rejects paths with empty segments, `.` or `..` segments, encoded slashes, backslashes, or non-ASCII characters.
 
-The proxy rejects otherwise valid requests to unknown paths with `404 Not Found` (see `policy.go`). Such rejected requests appear in the access log with `reason=invalid_path`. A path containing a `.` or `..` segment, literal or percent-encoded, is rejected with `400 Bad Request` and `reason=path_traversal`.
+The proxy remembers up to 1,024 sessions. It forgets a session after 10 minutes of inactivity, after 12 hours total, or when the token used to start it is removed. If all slots are in use or another token already has that session ID, the player can still start playback, but it must send its token with the playlist and media requests too.
 
 ## Token freshness
 
-The token cache is refreshed from `plex.tv` once a minute. New clients may have to wait that long to access the server. Revoked tokens may continue to work as long. If a token refresh fails, the proxy keeps using the previously stored tokens, and `error.log` repeats the failure hourly until it recovers.
+The token cache is refreshed from `plex.tv` once a minute. New clients may have to wait that long to access the server. Revoked tokens may continue to work as long. Removing a token from the cache does not interrupt transfers or WebSockets that are already open. If a token refresh fails, the proxy keeps using the previously stored tokens, and `error.log` repeats the failure hourly until it recovers.
+
+## Deployment
+
+See [deploy-alpine.sh](deploy-alpine.sh) for an example of how to deploy to an Alpine Linux host.
+
+## Custom Hostname and Certificate
+
+Use your own hostname and certificate, configured in PMS under Settings → Network ("Custom certificate location", "Custom certificate encryption key" and "Custom certificate domain"). The proxy serves that same certificate. It finds the certificate file via `Preferences.xml`, so the path must be the same for the proxy as it is for PMS (e.g. if PMS runs in a container and the proxy does not). The proxy automatically reloads a renewed certificate within a couple of minutes.
+
+The proxy does NOT support [`*.plex.direct` addresses and certificates](https://words.filippo.io/how-plex-is-doing-https-for-all-its-users/).
+
+## Network Configuration
+
+Ensure your PMS is reachable remotely only through the proxy:
+
+1. Under Settings → Remote Access, disable Remote Access to prevent PMS from mapping port 32400 on your router (UPnP/NAT-PMP).
+2. Under Settings → Network, disable "Enable Relay"
+3. Under Settings → Network, set "Custom server access URLs" to the `plexproxy` public URL such as `https://plex.example.org:32443`. PMS publishes this address to your clients even with Remote Access disabled. The certificate must be valid for that hostname.
+4. On your router, forward public URL port (32443) to the proxy's internal IP and port (also 32443 by default). Remove any forward to PMS itself.
+
+PMS will report "Not available outside your network". That status describes its own Remote Access feature and is expected.
 
 ## Run directory
 
 The supervisor writes `tokens.txt` and `certificate.pem` to `-run-dir`. Both are replaced atomically and need not survive a reboot, so a `tmpfs` such as `/run/plexproxy` is a good choice. When started as `root`, the supervisor makes the files readable only by itself and the `-user <user>`'s group. The directory itself should be similarly restricted.
 
-## Log only mode
-
-Use `-log-only` to forward requests without restriction while logging the requests. This mode is intended only for development and debugging.
-
 ## Logs
 
-Use `-log-dir <path>` to have `plexproxy`so a write an `access.log` and `error.log`, each rotated at 10 MiB with three backups. Otherwise log messages go to stderr.
+Use `-log-dir <path>` to have `plexproxy` write `access.log` and `error.log`, each rotated at 10 MiB with three backups. Otherwise log messages go to stderr.
+
+Use `-log-only` to forward requests without restriction while logging the requests. This mode is intended only for development and debugging.
 
 `access.log` has one line per request, written when the request ends:
 
@@ -124,19 +144,6 @@ Options:
     	Run proxy process as this unprivileged user; required when started as root
 ```
 
-## Deployment
+## License
 
-See [deploy-alpine.sh](deploy-alpine.sh) for an example of how to deploy to an Alpine Linux host.
-
-## Network Configuration
-
-Ensure your PMS is reachable only through the proxy:
-
-1. Under Settings → Remote Access, disable Remote Access to prevent PMS from mapping port 32400 on your router (UPnP/NAT-PMP).
-2. Under Settings → Network, disable "Enable Relay"
-3. Under Settings → Network, set "Custom server access URLs" to the `plexproxy` public URL such as `https://plex.example.org:32443`. PMS publishes this address to your clients even with Remote Access disabled. The certificate must be valid for that hostname.
-4. On your router, forward public URL port (32443) to the proxy's internal IP and port (also 32443 by default). Remove any forward to PMS itself.
-
-PMS will report "Not available outside your network". That status describes its own Remote Access feature and is expected.
-
-The proxy has not been tested using Plex's `*.plex.direct` certificates and addresses. Use your own hostname and certificate, configured in PMS under Settings → Network ("Custom certificate location", "Custom certificate encryption key" and "Custom certificate domain"). The proxy serves that same certificate. It finds the file via `Preferences.xml`, so the path must be the same for the proxy as it is for PMS (e.g. if PMS runs in a container and the proxy does not). The proxy picks up a renewed certificate within a couple of minutes, without a restart.
+[MIT](./LICENSE)
