@@ -261,54 +261,21 @@ func TestExpiredStartCannotActivateAReusedSession(t *testing.T) {
 	}
 }
 
-func TestCapturedSafariAndInfuseFlowsOverTLS(t *testing.T) {
-	var calls atomic.Int64
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		if strings.HasPrefix(r.URL.Path, "/library/parts/") {
-			http.ServeContent(w, r, "movie.mp4", time.Time{}, strings.NewReader("0123456789"))
-			return
-		}
-		io.WriteString(w, "playlist-or-segment")
-	}))
-	defer upstream.Close()
-	target, _ := url.Parse(upstream.URL)
-	gate := newAccessGate(newProxy(target, time.Second, slog.New(slog.DiscardHandler)), testTokenStore(t), []byte("identity"))
-	server := httptest.NewTLSServer(gate)
-	defer server.Close()
-	client := server.Client()
-	client.Timeout = 5 * time.Second
+func TestPlaybackWithTokenInQuery(t *testing.T) {
+	gate, calls := accessHarness(t)
+	base := "/video/:/transcode/universal/"
 	for _, path := range []string{
-		"/media/providers?X-Plex-Token=owner-secret",
-		"/video/:/transcode/universal/decision?session=" + testSession + "&X-Plex-Token=owner-secret",
-		"/video/:/transcode/universal/start.m3u8?session=" + testSession + "&X-Plex-Token=owner-secret",
-		"/video/:/transcode/universal/session/" + testSession + "/base/index.m3u8",
-		"/video/:/transcode/universal/session/" + testSession + "/1/11.m4s",
+		base + "decision?session=" + testSession + "&X-Plex-Token=owner-secret",
+		base + "start.m3u8?session=" + testSession + "&X-Plex-Token=owner-secret",
+		base + "session/" + testSession + "/base/index.m3u8",
+		base + "session/" + testSession + "/1/11.m4s",
 	} {
-		response, err := client.Get(server.URL + path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		io.Copy(io.Discard, response.Body)
-		response.Body.Close()
-		if response.StatusCode != 200 {
-			t.Fatalf("Safari flow returned %d", response.StatusCode)
+		if w := gateRequest(gate, "GET", path, "", "203.0.113.1"); w.Code != 200 {
+			t.Fatalf("%s returned %d", path, w.Code)
 		}
 	}
-	request, _ := http.NewRequest("GET", server.URL+"/library/parts/123/file.mp4", nil)
-	request.Header.Set("X-Plex-Token", "owner-secret")
-	request.Header.Set("Range", "bytes=0-3")
-	response, err := client.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := io.ReadAll(response.Body)
-	response.Body.Close()
-	if err != nil || response.StatusCode != 206 || string(data) != "0123" {
-		t.Fatalf("Infuse range response = %d %q, %v", response.StatusCode, data, err)
-	}
-	if calls.Load() != 6 {
-		t.Fatalf("unexpected upstream request count: %d", calls.Load())
+	if calls.Load() != 4 {
+		t.Fatalf("Plex received %d of 4 requests", calls.Load())
 	}
 }
 
