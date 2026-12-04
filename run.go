@@ -125,7 +125,7 @@ func certificateFromChild(ctx context.Context, newChild func(context.Context) (*
 		return nil, fmt.Errorf("certificate fetcher: %w", err)
 	}
 	if _, err := tls.X509KeyPair(output.Bytes(), output.Bytes()); err != nil {
-		// The error can quote file contents; report only that it happened.
+		// X509KeyPair errors can include PEM block labels from the fetcher's output.
 		return nil, errors.New("certificate fetcher: not a matching key and certificate")
 	}
 	return output.Bytes(), nil
