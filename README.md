@@ -1,6 +1,6 @@
-# plexproxy
+# Plex Proxy
 
-`plexproxy` helps secure your Plex Media Server (PMS) by pre-validating requests from the internet before they are allowed to reach your server.
+Plex Proxy is an application-layer firewall for your Plex Media Server, helping to secure it from the internet by mediating remote access requests.
 
 ## Architecture
 
