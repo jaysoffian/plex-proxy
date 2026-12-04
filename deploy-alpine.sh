@@ -72,6 +72,6 @@ ssh "$host" "set -- $arch;"'
         rc-service plexproxy restart
         rc-service plexproxy status
     else
-        echo "Installed and enabled plexproxy. Skipping restart because TLS files are missing."
+        echo "Installed and enabled plexproxy. Start it manually after installing TLS files"
     fi
 ' < "$archive"
