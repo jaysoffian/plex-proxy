@@ -61,7 +61,9 @@ ssh "$host" "set -- $arch;"'
 
     if ! grep -q "^plexproxy:" /etc/group; then addgroup -S plexproxy; fi
     if ! id plexproxy >/dev/null 2>&1; then adduser -S -D -H -G plexproxy plexproxy; fi
-    checkpath --directory --owner root:plexproxy --mode 0750 /etc/plexproxy
+    mkdir -p /etc/plexproxy
+    chown root:plexproxy /etc/plexproxy
+    chmod 0750 /etc/plexproxy
 
     mv -f "$binary" /usr/local/bin/plexproxy
     mv -f "$initdir/plexproxy" /etc/init.d/plexproxy
