@@ -48,6 +48,10 @@ The proxy replaces `X-Forwarded-For` with the client's address and removes clien
 
 The token cache is refreshed from `plex.tv` once a minute. New clients may have to wait that long to access the server. Revoked tokens may continue to work as long. If a token refresh fails, the proxy keeps using the previously stored tokens, and `error.log` repeats the failure hourly until it recovers.
 
+## Run directory
+
+The supervisor writes `tokens.txt` and `certificate.pem` to `-run-dir`. Both are replaced atomically and need not survive a reboot, so a `tmpfs` such as `/run/plexproxy` is a good choice. When started as `root`, the supervisor makes the files readable only by itself and the `-user <user>`'s group. The directory itself should be similarly restricted.
+
 ## Log only mode
 
 Use `-log-only` to forward requests without restriction while logging the requests. This mode is intended only for development and debugging.
@@ -110,8 +114,8 @@ Options:
     	Forward requests without access checks
   -preferences string
     	Plex preferences file containing the server credential and custom certificate settings (default "Preferences.xml")
-  -tokens string
-    	Token cache file, updated once a minute from plex.tv; Plex's certificate is kept beside it as certificate.pem (default "tokens.txt")
+  -run-dir string
+    	Directory for tokens.txt and certificate.pem, each updated once a minute (default ".")
   -upstream string
     	Plex upstream (default "http://127.0.0.1:32400")
   -user string

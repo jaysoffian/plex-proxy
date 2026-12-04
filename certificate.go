@@ -12,7 +12,7 @@ import (
 // certificate on disk.
 const certificateCheckInterval = time.Minute
 
-// certificateFileName is the file, beside the token file, that the supervisor
+// certificateFileName is the file, in -run-dir, that the supervisor
 // keeps current with Plex's certificate.
 const certificateFileName = "certificate.pem"
 

@@ -14,7 +14,9 @@ import (
 	"time"
 )
 
-const defaultTokenFile = "tokens.txt"
+// tokenFileName is the file, in -run-dir, that the supervisor keeps current
+// with the hashes of Plex's access tokens.
+const tokenFileName = "tokens.txt"
 
 // tokenClass is what plexproxy concluded about the credential on a request.
 // Only classOwner and classShared appear in a token file.

@@ -95,7 +95,7 @@ func start(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	flags.StringVar(&options.listen, "listen", ":32443", "TLS listen address")
 	upstream := flags.String("upstream", "http://127.0.0.1:32400", "Plex upstream")
-	flags.StringVar(&options.tokenFile, "tokens", defaultTokenFile, "Token cache file, updated once a minute from plex.tv; Plex's certificate is kept beside it as "+certificateFileName)
+	runDir := flags.String("run-dir", ".", "Directory for "+tokenFileName+" and "+certificateFileName+", each updated once a minute")
 	flags.StringVar(&options.logDir, "log-dir", "", "Directory for access.log and error.log (each rotated at 10 MiB, three backups); default stderr")
 	flags.BoolVar(&options.logOnly, "log-only", false, "Forward requests without access checks")
 	preferences := flags.String("preferences", "Preferences.xml", "Plex preferences file containing the server credential and custom certificate settings")
@@ -116,7 +116,8 @@ func start(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if options.upstream, err = parseUpstream(*upstream); err != nil {
 		return err
 	}
-	options.certificate = filepath.Join(filepath.Dir(options.tokenFile), certificateFileName)
+	options.tokenFile = filepath.Join(*runDir, tokenFileName)
+	options.certificate = filepath.Join(*runDir, certificateFileName)
 	switch os.Getenv(fetcherVariable) {
 	case fetcherTokens:
 		tokens, err := fetchTokens(*preferences)
