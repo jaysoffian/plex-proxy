@@ -127,7 +127,7 @@ For initial setup, replace `plex` with your SSH destination and run:
 ./deploy-alpine.sh setup plex
 ```
 
-This creates the service account and directories, installs the binary at `/usr/local/bin/plexproxy` and the init script at `/etc/init.d/plexproxy`, and enables the service at boot. Place `fullchain.pem` and `privkey.pem` in `/etc/plexproxy` with ownership `root:plexproxy` and mode `0640`. The certificate must be valid for the advertised PMS hostname. With PMS running, start the proxy on the host with `rc-service plexproxy start` and check for `msg=listening mode=enforcing` in `/var/log/plexproxy/error.log`.
+This creates the service account and `/etc/plexproxy`, installs the binary at `/usr/local/bin/plexproxy` and the init script at `/etc/init.d/plexproxy`, and enables the service at boot. Place `fullchain.pem` and `privkey.pem` in `/etc/plexproxy` with ownership `root:plexproxy` and mode `0640`. The certificate must be valid for the advertised PMS hostname. OpenRC creates `/var/log/plexproxy` at service start. With PMS running, start the proxy on the host with `rc-service plexproxy start` and check for `msg=listening mode=enforcing` in `/var/log/plexproxy/error.log`.
 
 For subsequent updates, run:
 
