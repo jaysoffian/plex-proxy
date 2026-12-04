@@ -10,9 +10,8 @@
 #
 # For initial installation and updates, run ./deploy-alpine.sh plex.
 # On a fresh host, the script creates the account and /etc/plexproxy. Place
-# fullchain.pem and privkey.pem there with owner root:plexproxy and mode 0640,
-# then rerun the command with PMS running. The certificate must cover the
-# advertised PMS hostname.
+# fullchain.pem and privkey.pem there with owner root:plexproxy and mode 0640.
+# The certificate must cover the advertised PMS hostname.
 #
 # Each completed deployment installs both files, enables the service at boot,
 # restarts it and checks OpenRC status. Restarting interrupts active connections.
@@ -62,13 +61,6 @@ ssh "$host" "set -- $arch;"'
     if ! grep -q "^plexproxy:" /etc/group; then addgroup -S plexproxy; fi
     if ! id plexproxy >/dev/null 2>&1; then adduser -S -D -H -G plexproxy plexproxy; fi
     checkpath --directory --owner root:plexproxy --mode 0750 /etc/plexproxy
-
-    for file in /etc/plexproxy/fullchain.pem /etc/plexproxy/privkey.pem; do
-        if [ ! -s "$file" ]; then
-            echo "Install $file (root:plexproxy, mode 0640) and rerun deployment." >&2
-            exit 1
-        fi
-    done
 
     mv -f "$binary" /usr/local/bin/plexproxy
     mv -f "$initdir/plexproxy" /etc/init.d/plexproxy
