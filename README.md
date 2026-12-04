@@ -35,7 +35,7 @@ The proxy rejects otherwise valid requests to unknown paths with `404 Not Found`
 
 The proxy requires PMS to enforce authorization for requests that pass through the proxy. Before it listens, the proxy sends PMS a tokenless request for `/library/sections` and expects `401 Unauthorized`. While PMS is unreachable or still starting, the proxy waits and retries every five seconds. If PMS doesn't reply 401, the proxy exits with an error: "PMS served a proxied request without a token". (This should not normally happen, but could possibly be due to an overly broad "List of IP addresses and networks that are allowed without auth" setting. In any case, the check is to ensure that the proxy itself can't be used to bypass PMS's own auth.)
 
-The proxy replaces `X-Forwarded-For` with the client's address and removes client-supplied `Forwarded`, `X-Forwarded-*` and `X-Real-IP` headers. It accepts at most 64 concurrent connections per client IPv4 address or IPv6 /64.
+The proxy replaces `X-Forwarded-For` with the client's address and removes client-supplied `Forwarded`, `X-Forwarded-*` and `X-Real-IP` headers.
 
 ## Token freshness
 

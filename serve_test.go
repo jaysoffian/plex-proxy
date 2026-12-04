@@ -84,7 +84,7 @@ func TestServeProxyLifecycle(t *testing.T) {
 	if err := writeTokenHashes(tokenPath, tokenSet{sha256.Sum256([]byte("owner-secret")): classOwner}, tokenFileOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	options := proxyOptions{listen: freeAddress(t), upstream: target, tokenFile: tokenPath, headerTimeout: time.Second, connectionLimit: 8}
+	options := proxyOptions{listen: freeAddress(t), upstream: target, tokenFile: tokenPath, headerTimeout: time.Second}
 	options.cert, options.key = writeTestCertificate(t)
 	var logs syncBuffer
 	ctx, cancel := context.WithCancel(t.Context())

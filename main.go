@@ -50,19 +50,16 @@ const (
 	// generous because starting a transcode is slow, and it does not limit
 	// how long a response then takes.
 	plexHeaderTimeout = 2 * time.Minute
-	// connectionsPerAddress caps concurrent connections from one address.
-	connectionsPerAddress = 64
 )
 
 type proxyOptions struct {
-	logOnly         bool
-	listen          string
-	upstream        *url.URL
-	cert, key       string
-	tokenFile       string
-	logDir          string
-	headerTimeout   time.Duration
-	connectionLimit int
+	logOnly       bool
+	listen        string
+	upstream      *url.URL
+	cert, key     string
+	tokenFile     string
+	logDir        string
+	headerTimeout time.Duration
 }
 
 func parseUpstream(value string) (*url.URL, error) {
@@ -113,7 +110,7 @@ func start(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		flags.Usage()
 		return errUsage
 	}
-	options.headerTimeout, options.connectionLimit = plexHeaderTimeout, connectionsPerAddress
+	options.headerTimeout = plexHeaderTimeout
 	var err error
 	if options.upstream, err = parseUpstream(*upstream); err != nil {
 		return err
@@ -235,7 +232,7 @@ func serveProxy(ctx context.Context, options proxyOptions, access, logger *slog.
 			server.Close()
 		}
 	}()
-	err = server.ServeTLS(limitPerAddress(listener, options.connectionLimit), "", "")
+	err = server.ServeTLS(listener, "", "")
 	if !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

@@ -5,12 +5,9 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -193,67 +190,6 @@ func TestStartupWaitsForPlexButNotForAnOpenOne(t *testing.T) {
 	}
 }
 
-func TestPerAddressConnectionLimit(t *testing.T) {
-	inner, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	listener := limitPerAddress(inner, 2)
-	defer listener.Close()
-	accepted := make(chan net.Conn, 8)
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			accepted <- conn
-		}
-	}()
-	dial := func() net.Conn {
-		conn, err := net.Dial("tcp", inner.Addr().String())
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { conn.Close() })
-		return conn
-	}
-	take := func() net.Conn {
-		select {
-		case conn := <-accepted:
-			return conn
-		case <-time.After(5 * time.Second):
-			t.Fatal("connection within the limit was not accepted")
-			return nil
-		}
-	}
-	dial()
-	dial()
-	first := take()
-	take()
-	// The third connection is closed by the listener instead of being served.
-	third := dial()
-	third.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if _, err := third.Read(make([]byte, 1)); err != io.EOF {
-		t.Fatalf("connection over the limit was not closed: %v", err)
-	}
-	select {
-	case <-accepted:
-		t.Fatal("connection over the limit was served")
-	default:
-	}
-	// Closing twice must free exactly one slot.
-	first.Close()
-	first.Close()
-	dial()
-	take()
-	extra := dial()
-	extra.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if _, err := extra.Read(make([]byte, 1)); err != io.EOF {
-		t.Fatalf("double close freed more than one slot: %v", err)
-	}
-}
-
 func TestSessionResourceAcceptsOnlyClientParameters(t *testing.T) {
 	gate, calls := accessHarness(t)
 	gateRequest(gate, "GET", startPath, "shared-secret", "203.0.113.1")
@@ -381,17 +317,5 @@ func TestDotSegmentsCannotLeaveADocumentedPath(t *testing.T) {
 	}
 	if calls.Load() != 0 {
 		t.Fatal("a path with dot segments reached Plex")
-	}
-}
-
-func TestIPv6ClientsAreLimitedByNetwork(t *testing.T) {
-	for address, want := range map[string]string{
-		"203.0.113.7": "203.0.113.7", "::ffff:203.0.113.7": "203.0.113.7",
-		"2001:db8:1:2:3:4:5:6": "2001:db8:1:2::", "2001:db8:1:2::9": "2001:db8:1:2::",
-		"2001:db8:1:3::9": "2001:db8:1:3::", "fe80::1%eth0": "fe80::",
-	} {
-		if got := limitedAddress(netip.MustParseAddr(address)).String(); got != want {
-			t.Errorf("limitedAddress(%s) = %s, want %s", address, got, want)
-		}
 	}
 }
