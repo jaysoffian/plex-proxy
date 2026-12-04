@@ -21,6 +21,9 @@ import (
 // readable by that group only.
 func proxyAccount(name string) (*syscall.Credential, tokenFileOptions, error) {
 	if name == "" {
+		if os.Geteuid() == 0 {
+			return nil, tokenFileOptions{}, errors.New("-user is required when started as root")
+		}
 		return nil, tokenFileOptions{}, nil
 	}
 	account, err := user.Lookup(name)
@@ -31,6 +34,9 @@ func proxyAccount(name string) (*syscall.Credential, tokenFileOptions, error) {
 	gid, gidErr := strconv.ParseUint(account.Gid, 10, 32)
 	if uidErr != nil || gidErr != nil {
 		return nil, tokenFileOptions{}, fmt.Errorf("-user: %s has no numeric user and group ID", name)
+	}
+	if uid == 0 && os.Geteuid() == 0 {
+		return nil, tokenFileOptions{}, errors.New("-user must name an unprivileged user")
 	}
 	mode := os.FileMode(0o640)
 	credential := &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: []uint32{uint32(gid)}}

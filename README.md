@@ -112,7 +112,7 @@ Options:
   -upstream string
     	Plex upstream (default "http://127.0.0.1:32400")
   -user string
-    	Run proxy process as this user (requires root); default the current user
+    	Run proxy process as this unprivileged user; required when started as root
 ```
 
 ## Deployment example (Alpine Linux with OpenRC)

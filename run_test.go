@@ -161,3 +161,17 @@ func TestFetcherRunsAsTheOwnerOfPreferences(t *testing.T) {
 		t.Fatal("missing Preferences.xml was accepted")
 	}
 }
+
+func TestRootMustNameAnUnprivilegedProxyUser(t *testing.T) {
+	if os.Geteuid() != 0 {
+		if credential, _, err := proxyAccount(""); err != nil || credential != nil {
+			t.Fatalf("unprivileged start without -user: %v, %v", credential, err)
+		}
+		return
+	}
+	for _, name := range []string{"", "root"} {
+		if _, _, err := proxyAccount(name); err == nil {
+			t.Errorf("root was allowed to run the proxy as %q", name)
+		}
+	}
+}

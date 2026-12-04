@@ -96,7 +96,7 @@ func start(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	flags.StringVar(&options.logDir, "log-dir", "", "Directory for access.log and error.log (each rotated at 10 MiB, three backups); default stderr")
 	flags.BoolVar(&options.logOnly, "log-only", false, "Forward requests without access checks")
 	preferences := flags.String("preferences", "Preferences.xml", "Plex preferences file containing the server credential")
-	account := flags.String("user", "", "Run proxy process as this user (requires root); default the current user")
+	account := flags.String("user", "", "Run proxy process as this unprivileged user; required when started as root")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return err
