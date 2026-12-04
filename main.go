@@ -133,6 +133,10 @@ func start(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		_, err = stdout.Write(certificate)
 		return err
+	case "":
+		// Continue with worker or supervisor startup.
+	default:
+		return fmt.Errorf("invalid %s: expected %q or %q", fetcherVariable, fetcherTokens, fetcherCertificate)
 	}
 	if os.Getenv(workerVariable) != "" {
 		return serveProxy(ctx, options, newAccessLogger(stdout), slog.New(slog.NewTextHandler(stderr, nil)))
