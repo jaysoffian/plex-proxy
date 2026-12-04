@@ -128,6 +128,16 @@ func TestExportTokens(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0600 {
 		t.Fatalf("unexpected file permissions: %v, %v", info, err)
 	}
+	store, err := openTokenStore(outputPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := exportDirectly(t, outputPath, fileOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := store.reload(); err != nil || changed {
+		t.Fatalf("identical export triggered reload: changed=%t err=%v", changed, err)
+	}
 	// With an owner and mode, as -user sets them.
 	mode := os.FileMode(0640)
 	if err := exportDirectly(t, outputPath, fileOptions{uid: os.Geteuid(), gid: os.Getegid(), chown: true, mode: &mode}); err != nil {

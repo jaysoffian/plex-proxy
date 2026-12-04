@@ -196,12 +196,16 @@ func writeTokenHashes(path string, hashes tokenSet, options fileOptions) error {
 	return replaceFile(path, []byte(formattedTokenHashes(hashes)), options)
 }
 
-// replaceFile puts data at path in one step, so a reader sees the previous
-// contents or the new ones and never a partial file.
+// replaceFile skips matching files and atomically replaces changed ones.
 func replaceFile(path string, data []byte, options fileOptions) error {
 	if info, err := os.Lstat(path); err == nil {
 		if !info.Mode().IsRegular() {
 			return errors.New("output must be a regular file")
+		}
+		if options.matches(info) && info.Size() == int64(len(data)) {
+			if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, data) {
+				return nil
+			}
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -248,7 +252,7 @@ func fetchTokens(preferences string) (tokenSet, error) {
 	return parseAccessTokens(data)
 }
 
-// exportTokens replaces the hash file at destination with what fetch returns.
+// exportTokens updates the hash file if its contents or permissions changed.
 // On any failure the previous file is left as it was.
 func exportTokens(fetch func() (tokenSet, error), destination string, options fileOptions) error {
 	hashes, err := fetch()
@@ -281,11 +285,6 @@ func exportCertificate(fetch func() ([]byte, error), destination string, options
 	certificate, err := fetch()
 	if err != nil {
 		return err
-	}
-	if info, err := os.Lstat(destination); err == nil && options.matches(info) && info.Size() == int64(len(certificate)) {
-		if current, err := os.ReadFile(destination); err == nil && bytes.Equal(current, certificate) {
-			return nil
-		}
 	}
 	if err := replaceFile(destination, certificate, options); err != nil {
 		return fmt.Errorf("cannot write the certificate: %w", err)
