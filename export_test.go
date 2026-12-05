@@ -159,7 +159,7 @@ func TestExportAllClientTokensDisabled(t *testing.T) {
 		t.Fatal("could not reserve playback grant")
 	}
 	finish(true)
-	if !grants.allowed(testSession, "peer", "video", store.tokens()) {
+	if !grants.allows(testSession, "peer", "video", store.tokens()) {
 		t.Fatal("expected active playback grant")
 	}
 

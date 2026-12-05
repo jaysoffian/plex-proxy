@@ -123,14 +123,9 @@ func isASCIILetterOrDigit(r rune) bool {
 	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
 }
 
-func validSessionID(value string) bool {
+func isValidSessionID(value string) bool {
 	return len(value) >= 16 && len(value) <= 128 &&
 		!strings.ContainsFunc(value, func(r rune) bool { return !isASCIILetterOrDigit(r) && r != '-' && r != '_' })
-}
-
-func numericComponent(value string) bool {
-	return value != "" && len(value) <= 12 &&
-		!strings.ContainsFunc(value, func(r rune) bool { return r < '0' || r > '9' })
 }
 
 func requestPeer(r *http.Request) string {
@@ -166,7 +161,7 @@ func transcodeStart(r *http.Request, query url.Values) (session, family string, 
 	if !ok || r.Method != http.MethodGet || r.URL.RawPath != "" || len(rest) != 1 || !isStartName(rest[0]) {
 		return "", "", false
 	}
-	if values := query["session"]; len(values) == 1 && validSessionID(values[0]) {
+	if values := query["session"]; len(values) == 1 && isValidSessionID(values[0]) {
 		session = values[0]
 	}
 	return session, family, true
@@ -176,12 +171,12 @@ func transcodeStart(r *http.Request, query url.Values) (session, family string, 
 // far above the two levels Plex uses (base/index.m3u8).
 const maxSessionDepth = 8
 
-// plainName reports whether one path segment names something inside its
+// isPlainName reports whether one path segment names something inside its
 // parent directory. It refuses what could leave that directory or confuse a
 // path parser: empty segments, "." and "..", and anything outside printable
 // ASCII. A percent sign or backslash here would be one that survived URL
 // decoding, so those are refused too.
-func plainName(segment string) bool {
+func isPlainName(segment string) bool {
 	return segment != "" && len(segment) <= 255 && strings.Trim(segment, ".") != "" &&
 		!strings.ContainsFunc(segment, func(r rune) bool { return r < 0x20 || r > 0x7e || r == '%' || r == '\\' })
 }
@@ -192,17 +187,17 @@ func sessionResourceDenial(r *http.Request, session string, resource []string) s
 	switch {
 	case r.Method != http.MethodGet && r.Method != http.MethodHead:
 		return "session_method"
-	case !clientParametersOnly(r.URL.RawQuery):
+	case !hasOnlyClientParameters(r.URL.RawQuery):
 		return "session_query"
 	case r.URL.RawPath != "" || strings.ContainsAny(r.URL.Path, "%\\"):
 		return "session_encoding"
-	case !validSessionID(session):
+	case !isValidSessionID(session):
 		return "session_id"
 	case len(resource) == 0 || len(resource) > maxSessionDepth:
 		return "session_depth"
 	}
 	for _, segment := range resource {
-		if !plainName(segment) {
+		if !isPlainName(segment) {
 			return "session_name"
 		}
 	}
@@ -226,11 +221,11 @@ func queryParameters(rawQuery string) (total, client int) {
 	return total, client
 }
 
-// clientParametersOnly reports whether a tokenless session request's query is
+// hasOnlyClientParameters reports whether a tokenless session request's query is
 // empty or holds nothing but X-Plex-* client parameters, which browsers' media
 // players append to playlist requests. Plex reads those parameters from
 // headers as well, so accepting them in the query exposes nothing new.
-func clientParametersOnly(rawQuery string) bool {
+func hasOnlyClientParameters(rawQuery string) bool {
 	total, client := queryParameters(rawQuery)
 	return total == client && len(rawQuery) <= 2048
 }
@@ -255,7 +250,7 @@ func newSessionGrants() *sessionGrants {
 	return &sessionGrants{entries: make(map[tokenDigest]sessionGrant), now: time.Now}
 }
 
-func (grant sessionGrant) expired(now time.Time) bool {
+func (grant sessionGrant) isExpired(now time.Time) bool {
 	return now.Sub(grant.lastUsed) >= sessionIdleTTL || now.Sub(grant.created) >= sessionMaxAge
 }
 
@@ -273,7 +268,7 @@ func (grants *sessionGrants) reserve(session string, token tokenDigest, peer, fa
 	defer grants.mu.Unlock()
 	now := grants.now()
 	for key, grant := range grants.entries {
-		if grant.expired(now) {
+		if grant.isExpired(now) {
 			delete(grants.entries, key)
 		}
 	}
@@ -330,10 +325,10 @@ func (grants *sessionGrants) denial(session, peer, family string, tokens tokenSe
 	switch {
 	case !exists:
 		return "no_grant"
-	case grant.expired(grants.now()):
+	case grant.isExpired(grants.now()):
 		delete(grants.entries, key)
 		return "grant_expired"
-	case !tokens[grant.token].authorized():
+	case !tokens[grant.token].isAuthorized():
 		delete(grants.entries, key)
 		return "grant_token_revoked"
 	case !grant.active:
@@ -411,7 +406,7 @@ func (gate *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	case found.class == classUnknown:
 		gate.reject(w, r, http.StatusForbidden, "unknown_token")
-	case found.class.authorized():
+	case found.class.isAuthorized():
 		gate.serveAuthorized(w, r, found)
 	case readOnly && r.URL.Path == "/identity":
 		recordOf(r).result = resultAnswered
@@ -438,7 +433,7 @@ func (gate *accessGate) serveAuthorized(w http.ResponseWriter, r *http.Request, 
 		gate.reject(w, r, http.StatusBadRequest, "path_traversal")
 		return
 	}
-	if !knownPath(r.URL.Path) {
+	if !isKnownPath(r.URL.Path) {
 		gate.reject(w, r, http.StatusNotFound, "invalid_path")
 		return
 	}

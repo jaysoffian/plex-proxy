@@ -51,7 +51,7 @@ func (c *reloadingCertificate) load() error {
 	if err != nil {
 		return err
 	}
-	if c.current != nil && unchanged(info, c.info) {
+	if c.current != nil && isUnchanged(info, c.info) {
 		return nil
 	}
 	data, err := io.ReadAll(file)
@@ -70,7 +70,7 @@ func (c *reloadingCertificate) load() error {
 	return nil
 }
 
-func unchanged(info, previous os.FileInfo) bool {
+func isUnchanged(info, previous os.FileInfo) bool {
 	return os.SameFile(info, previous) && info.Size() == previous.Size() && info.ModTime().Equal(previous.ModTime())
 }
 

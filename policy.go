@@ -58,9 +58,9 @@ func hasPathPrefix(path string, prefixes []string) bool {
 	return false
 }
 
-// knownPath reports whether a request path belongs to the documented API or
+// isKnownPath reports whether a request path belongs to the documented API or
 // to the short list of extras clients need.
-func knownPath(path string) bool {
+func isKnownPath(path string) bool {
 	return path == "/" ||
 		hasPathPrefix(path, documentedPrefixes) ||
 		hasPathPrefix(path, observedPrefixes) ||
@@ -69,7 +69,7 @@ func knownPath(path string) bool {
 
 // hasDotSegment reports whether an escaped request path holds a "." or ".."
 // segment, written literally or percent-encoded, or hidden behind an encoded
-// slash or backslash. knownPath matches prefixes, so such a path could name
+// slash or backslash. isKnownPath matches prefixes, so such a path could name
 // something outside them once Plex resolved it. A path that cannot be decoded
 // is treated the same way.
 func hasDotSegment(escapedPath string) bool {

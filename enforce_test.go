@@ -46,7 +46,7 @@ func gateRequest(gate http.Handler, method, path, token, peer string) *httptest.
 	return w
 }
 
-func (grants *sessionGrants) allowed(session, peer, family string, tokens tokenSet) bool {
+func (grants *sessionGrants) allows(session, peer, family string, tokens tokenSet) bool {
 	return grants.denial(session, peer, family, tokens) == ""
 }
 
@@ -197,15 +197,15 @@ func TestSessionExpiryAndPendingReservation(t *testing.T) {
 	token := sha256.Sum256([]byte("token"))
 	hashes := tokenSet{token: "shared"}
 	finish, ok := grants.reserve(testSession, token, "peer", "video")
-	if !ok || grants.allowed(testSession, "peer", "video", hashes) {
+	if !ok || grants.allows(testSession, "peer", "video", hashes) {
 		t.Fatal("pending reservation is already usable")
 	}
 	finish(true)
-	if !grants.allowed(testSession, "peer", "video", hashes) {
+	if !grants.allows(testSession, "peer", "video", hashes) {
 		t.Fatal("successful start did not activate grant")
 	}
 	now = now.Add(sessionIdleTTL)
-	if grants.allowed(testSession, "peer", "video", hashes) {
+	if grants.allows(testSession, "peer", "video", hashes) {
 		t.Fatal("idle session did not expire")
 	}
 	finish, _ = grants.reserve(testSession, token, "peer", "video")
@@ -214,7 +214,7 @@ func TestSessionExpiryAndPendingReservation(t *testing.T) {
 		now = now.Add(5 * time.Minute)
 		grants.touch(testSession)
 	}
-	if grants.allowed(testSession, "peer", "video", hashes) {
+	if grants.allows(testSession, "peer", "video", hashes) {
 		t.Fatal("active session exceeded its maximum age")
 	}
 }
@@ -252,11 +252,11 @@ func TestExpiredStartCannotActivateAReusedSession(t *testing.T) {
 		t.Fatal("expired reservation was not reclaimed")
 	}
 	oldFinish(true)
-	if grants.allowed(testSession, "peer", "video", tokenSet{newToken: "owner"}) {
+	if grants.allows(testSession, "peer", "video", tokenSet{newToken: "owner"}) {
 		t.Fatal("late response from old start activated a different principal's reservation")
 	}
 	newFinish(true)
-	if !grants.allowed(testSession, "peer", "video", tokenSet{newToken: "owner"}) {
+	if !grants.allows(testSession, "peer", "video", tokenSet{newToken: "owner"}) {
 		t.Fatal("new start did not activate its reservation")
 	}
 }

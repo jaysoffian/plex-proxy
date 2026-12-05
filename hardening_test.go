@@ -75,7 +75,7 @@ func TestOverlappingStartsKeepSuccessfulGrant(t *testing.T) {
 			}
 			first(true)
 		}
-		if !grants.allowed(testSession, "peer", "video", hashes) {
+		if !grants.allows(testSession, "peer", "video", hashes) {
 			t.Errorf("%s: an overlapping failed start discarded a successful grant", order)
 		}
 	}
@@ -264,8 +264,8 @@ func TestPathRestriction(t *testing.T) {
 		"/:/plugins/com.example/prefs": false, "/services/other": false, "/librarything": false,
 		"/:/timelineX": false, "/video/:/other": false, "": false, "//library": false, "/Library": false,
 	} {
-		if got := knownPath(path); got != want {
-			t.Errorf("knownPath(%q) = %t, want %t", path, got, want)
+		if got := isKnownPath(path); got != want {
+			t.Errorf("isKnownPath(%q) = %t, want %t", path, got, want)
 		}
 	}
 	var logs bytes.Buffer

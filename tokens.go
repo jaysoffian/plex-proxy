@@ -31,7 +31,7 @@ const (
 	classMalformed tokenClass = "malformed" // unparseable query string
 )
 
-func (class tokenClass) authorized() bool { return class == classOwner || class == classShared }
+func (class tokenClass) isAuthorized() bool { return class == classOwner || class == classShared }
 
 type tokenDigest = [sha256.Size]byte
 
@@ -47,7 +47,7 @@ func parseTokens(input io.Reader) (tokenSet, error) {
 			continue
 		}
 		fields := strings.Fields(line)
-		if len(fields) != 2 || !tokenClass(fields[0]).authorized() {
+		if len(fields) != 2 || !tokenClass(fields[0]).isAuthorized() {
 			return nil, fmt.Errorf("invalid token entry on line %d", number)
 		}
 		class := tokenClass(fields[0])
