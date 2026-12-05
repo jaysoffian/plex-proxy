@@ -181,11 +181,11 @@ func start(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 	}
 	files := []*refreshedFile{
-		{name: "token", kept: "list", path: options.tokenFile, export: func() error {
+		{name: "token", kept: "list", path: options.tokenFile, export: func(ctx context.Context) error {
 			fetch := func() (tokenSet, error) { return fetchFromChild(ctx, fetcher(fetcherTokens)) }
 			return exportTokens(fetch, options.tokenFile, fileOptions)
 		}},
-		{name: "certificate", kept: "certificate", path: options.certificate, export: func() error {
+		{name: "certificate", kept: "certificate", path: options.certificate, export: func(ctx context.Context) error {
 			fetch := func() ([]byte, error) { return certificateFromChild(ctx, fetcher(fetcherCertificate)) }
 			return exportCertificate(fetch, options.certificate, fileOptions)
 		}},

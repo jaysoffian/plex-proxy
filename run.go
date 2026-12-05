@@ -144,7 +144,7 @@ const stopGrace = 15 * time.Second
 type refreshedFile struct {
 	name, kept string
 	path       string
-	export     func() error
+	export     func(context.Context) error
 
 	failure                string
 	failingSince, reported time.Time
@@ -153,8 +153,8 @@ type refreshedFile struct {
 // refresh runs export. It reports a failure once, then only when the reason
 // changes or every staleReminder, so an outage does not add a line every
 // interval.
-func (f *refreshedFile) refresh(logger *slog.Logger) {
-	err := f.export()
+func (f *refreshedFile) refresh(ctx context.Context, logger *slog.Logger) {
+	err := f.export(ctx)
 	now := time.Now()
 	failed := f.name + " refresh failed; keeping the current " + f.kept
 	switch {
@@ -180,11 +180,12 @@ func (f *refreshedFile) refresh(logger *slog.Logger) {
 // ctx ends. The child is started only once every file exists, since the proxy
 // cannot start without them.
 func supervise(ctx context.Context, files []*refreshedFile, interval time.Duration, child *exec.Cmd, logger *slog.Logger) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	refresh := func() {
+	refresh := func(ctx context.Context) {
 		for _, file := range files {
-			file.refresh(logger)
+			if ctx.Err() != nil {
+				return
+			}
+			file.refresh(ctx, logger)
 		}
 	}
 	ready := func() bool {
@@ -195,7 +196,10 @@ func supervise(ctx context.Context, files []*refreshedFile, interval time.Durati
 		}
 		return true
 	}
-	for refresh(); ; refresh() {
+	for refresh(ctx); ; refresh(ctx) {
+		if ctx.Err() != nil {
+			return nil
+		}
 		if ready() {
 			break
 		}
@@ -205,18 +209,6 @@ func supervise(ctx context.Context, files []*refreshedFile, interval time.Durati
 		case <-time.After(interval):
 		}
 	}
-	go func() {
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				refresh()
-			}
-		}
-	}()
 
 	// On Linux the child is told to stop if this process dies, and the kernel
 	// ties that to the thread that started it, so keep that thread.
@@ -225,6 +217,25 @@ func supervise(ctx context.Context, files []*refreshedFile, interval time.Durati
 	if err := child.Start(); err != nil {
 		return fmt.Errorf("cannot start the proxy: %w", err)
 	}
+	refreshCtx, cancelRefresh := context.WithCancel(ctx)
+	refreshDone := make(chan struct{})
+	go func() {
+		defer close(refreshDone)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-refreshCtx.Done():
+				return
+			case <-ticker.C:
+				refresh(refreshCtx)
+			}
+		}
+	}()
+	defer func() {
+		cancelRefresh()
+		<-refreshDone
+	}()
 	exited := make(chan error, 1)
 	go func() { exited <- child.Wait() }()
 	select {

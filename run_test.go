@@ -20,6 +20,9 @@ import (
 // TestHelperProcess stands in for the proxy and the fetcher child processes.
 func TestHelperProcess(t *testing.T) {
 	switch os.Getenv("PLEXPROXY_TEST_CHILD") {
+	case "exit-on-eof":
+		io.Copy(io.Discard, os.Stdin)
+		os.Exit(3)
 	case "exit":
 		os.Exit(3)
 	case "fetched":
@@ -61,14 +64,14 @@ func helperChild(behaviour string) *exec.Cmd {
 }
 
 // tokenFileOnly is the token list as supervise is given it.
-func tokenFileOnly(path string, export func() error) []*refreshedFile {
+func tokenFileOnly(path string, export func(context.Context) error) []*refreshedFile {
 	return []*refreshedFile{{name: "token", kept: "list", path: path, export: export}}
 }
 
 func TestSuperviseStartsTheProxyOnlyOnceTokensExist(t *testing.T) {
 	tokenFile := filepath.Join(t.TempDir(), "tokens.txt")
 	var exports atomic.Int64
-	export := func() error {
+	export := func(context.Context) error {
 		if exports.Add(1) < 3 {
 			return errors.New("plex.tv unreachable")
 		}
@@ -90,8 +93,8 @@ func TestSuperviseWaitsForEveryFile(t *testing.T) {
 	tokenFile, certificateFile := filepath.Join(directory, "tokens.txt"), filepath.Join(directory, certificateFileName)
 	var exports atomic.Int64
 	files := []*refreshedFile{
-		{name: "token", kept: "list", path: tokenFile, export: func() error { return os.WriteFile(tokenFile, nil, 0600) }},
-		{name: "certificate", kept: "certificate", path: certificateFile, export: func() error {
+		{name: "token", kept: "list", path: tokenFile, export: func(context.Context) error { return os.WriteFile(tokenFile, nil, 0600) }},
+		{name: "certificate", kept: "certificate", path: certificateFile, export: func(context.Context) error {
 			if exports.Add(1) < 3 {
 				return errors.New("no certificate yet")
 			}
@@ -111,7 +114,7 @@ func TestSuperviseWaitsForEveryFile(t *testing.T) {
 func TestSuperviseStopsTheProxyAndKeepsRefreshing(t *testing.T) {
 	tokenFile := filepath.Join(t.TempDir(), "tokens.txt")
 	var exports atomic.Int64
-	export := func() error { exports.Add(1); return os.WriteFile(tokenFile, nil, 0600) }
+	export := func(context.Context) error { exports.Add(1); return os.WriteFile(tokenFile, nil, 0600) }
 	ctx, cancel := context.WithCancel(t.Context())
 	child := helperChild("serve")
 	result := make(chan error, 1)
@@ -139,11 +142,63 @@ func TestSuperviseStopsTheProxyAndKeepsRefreshing(t *testing.T) {
 	}
 }
 
+func TestWorkerExitCancelsAndJoinsRefresh(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	child := helperChild("exit-on-eof")
+	stdin, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
+	path := filepath.Join(t.TempDir(), "tokens.txt")
+	canceled := make(chan struct{})
+	cleanup, finishCleanup := context.WithCancel(ctx)
+	defer finishCleanup()
+	first := true
+	export := func(refreshCtx context.Context) error {
+		if first {
+			first = false
+			return os.WriteFile(path, nil, 0600)
+		}
+		stdin.Close() // Let the worker exit during this refresh.
+		<-refreshCtx.Done()
+		close(canceled)
+		<-cleanup.Done()
+		return refreshCtx.Err()
+	}
+	result := make(chan error, 1)
+	go func() {
+		result <- supervise(ctx, tokenFileOnly(path, export), time.Millisecond, child, testLogger(io.Discard))
+	}()
+	select {
+	case <-canceled:
+	case err := <-result:
+		t.Fatalf("supervisor returned before canceling the refresh: %v", err)
+	case <-ctx.Done():
+		t.Fatal("worker exit did not cancel the refresh")
+	}
+	select {
+	case err := <-result:
+		t.Fatalf("supervisor returned before refresh cleanup finished: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	finishCleanup()
+	select {
+	case err := <-result:
+		if err == nil || !strings.Contains(err.Error(), "the proxy exited") {
+			t.Fatalf("expected worker exit error, got %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("supervisor did not return after refresh cleanup")
+	}
+}
+
 func TestSuperviseStopsBeforeTheProxyStarts(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	child := helperChild("exit")
-	err := supervise(ctx, tokenFileOnly(filepath.Join(t.TempDir(), "missing"), func() error { return errors.New("no credential") }), time.Hour, child, testLogger(io.Discard))
+	err := supervise(ctx, tokenFileOnly(filepath.Join(t.TempDir(), "missing"), func(context.Context) error { return errors.New("no credential") }), time.Hour, child, testLogger(io.Discard))
 	if err != nil || child.Process != nil {
 		t.Fatalf("err=%v started=%v", err, child.Process != nil)
 	}
