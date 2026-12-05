@@ -69,22 +69,22 @@ const fetchTimeout = 45 * time.Second
 // cappedBuffer refuses to grow past limit, so a misbehaving fetcher cannot
 // make this process hold unbounded output.
 type cappedBuffer struct {
-	bytes.Buffer
+	buf   bytes.Buffer
 	limit int
 }
 
 func (b *cappedBuffer) Write(p []byte) (int, error) {
-	if b.Len()+len(p) > b.limit {
+	if len(p) > b.limit-b.buf.Len() {
 		return 0, errors.New("too much output")
 	}
-	return b.Buffer.Write(p)
+	return b.buf.Write(p)
 }
 
 // runFetcher runs a fetcher process and returns what it printed. The fetcher
 // is less trusted than this process: its output is accepted only from a run
 // that succeeded, and of its error output only the first line is kept, for
 // the log.
-func runFetcher(ctx context.Context, newChild func(context.Context) (*exec.Cmd, error)) (*cappedBuffer, error) {
+func runFetcher(ctx context.Context, newChild func(context.Context) (*exec.Cmd, error)) (*bytes.Buffer, error) {
 	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
 	child, err := newChild(ctx)
@@ -94,13 +94,13 @@ func runFetcher(ctx context.Context, newChild func(context.Context) (*exec.Cmd, 
 	output, failure := &cappedBuffer{limit: 4 << 20}, &cappedBuffer{limit: 4 << 10}
 	child.Stdout, child.Stderr = output, failure
 	if err := child.Run(); err != nil {
-		reason, _, _ := strings.Cut(strings.TrimSpace(failure.String()), "\n")
+		reason, _, _ := strings.Cut(strings.TrimSpace(failure.buf.String()), "\n")
 		if reason == "" {
 			reason = err.Error()
 		}
 		return nil, errors.New(truncated(reason, 200))
 	}
-	return output, nil
+	return &output.buf, nil
 }
 
 // fetchFromChild returns the token hashes a fetcher printed, accepted only as

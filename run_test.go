@@ -149,6 +149,22 @@ func TestSuperviseStopsBeforeTheProxyStarts(t *testing.T) {
 	}
 }
 
+func TestCappedBufferLimitsPipeCopy(t *testing.T) {
+	dst := &cappedBuffer{limit: 4}
+	// A pipe reader lets io.Copy choose any fast path offered by dst.
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	go func() {
+		defer writer.Close()
+		io.WriteString(writer, "abcd")
+		io.WriteString(writer, "e")
+	}()
+	n, err := io.Copy(dst, reader)
+	if err == nil || n != 4 || dst.buf.String() != "abcd" {
+		t.Fatalf("copied %d bytes, stored %q, error %v", n, &dst.buf, err)
+	}
+}
+
 func TestFetcherOutputIsAcceptedOnlyWhenCompleteAndValid(t *testing.T) {
 	fetch := func(ctx context.Context, behaviour string) (tokenSet, error) {
 		return fetchFromChild(ctx, func(ctx context.Context) (*exec.Cmd, error) {
