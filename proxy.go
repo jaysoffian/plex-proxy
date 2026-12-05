@@ -47,27 +47,17 @@ func presented(r *http.Request, query url.Values, name string) (value string, co
 
 // credential is the outcome of inspecting a request's token.
 type credential struct {
-	class  tokenClass
-	source string     // where a token appeared: none, header, query or both
-	token  string     // the token itself; empty unless exactly one was presented
-	query  url.Values // parsed query; nil when malformed
+	class tokenClass
+	token string     // the token itself; empty unless exactly one was presented
+	query url.Values // parsed query; nil when malformed
 }
 
 func classify(r *http.Request, tokens tokenSet) credential {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
-		return credential{class: classMalformed, source: "query"}
+		return credential{class: classMalformed}
 	}
-	inHeader, inQuery := len(r.Header.Values(tokenName)) > 0, len(query[tokenName]) > 0
-	result := credential{class: classAmbiguous, source: "none", query: query}
-	switch {
-	case inHeader && inQuery:
-		result.source = "both"
-	case inHeader:
-		result.source = "header"
-	case inQuery:
-		result.source = "query"
-	}
+	result := credential{class: classAmbiguous, query: query}
 	// Plex must see exactly the credential checked here. A token key spelled
 	// any other way (percent-encoded, different case) could be read by one
 	// side and missed by the other.
@@ -77,7 +67,6 @@ func classify(r *http.Request, tokens tokenSet) credential {
 			continue
 		}
 		if key, err := url.QueryUnescape(rawKey); err == nil && strings.EqualFold(key, tokenName) {
-			result.source = "query"
 			return result
 		}
 	}

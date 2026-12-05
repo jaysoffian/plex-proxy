@@ -39,8 +39,6 @@ func loggedPath(path string) string { return truncated(path, maxLoggedPath) }
 func failureReason(err error) string {
 	var networkError net.Error
 	switch {
-	case err == nil:
-		return "none"
 	case errors.Is(err, context.Canceled):
 		return "canceled"
 	case errors.As(err, &networkError) && networkError.Timeout():

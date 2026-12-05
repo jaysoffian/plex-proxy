@@ -84,7 +84,7 @@ func TestFailureReasonsAreSanitized(t *testing.T) {
 	for _, test := range []struct {
 		err  error
 		want string
-	}{{nil, "none"}, {context.Canceled, "canceled"}, {context.DeadlineExceeded, "timeout"},
+	}{{context.Canceled, "canceled"}, {context.DeadlineExceeded, "timeout"},
 		{io.ErrUnexpectedEOF, "unexpected_eof"}, {syscall.ECONNREFUSED, "connection_refused"},
 		{syscall.ECONNRESET, "connection_reset"}, {errors.New("credential-secret"), "other"}} {
 		if got := failureReason(test.err); got != test.want {
