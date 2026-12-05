@@ -315,37 +315,37 @@ func (grants *sessionGrants) reserve(session string, token tokenDigest, peer, fa
 	}, true
 }
 
-// denial returns "" when the grant permits the request and otherwise a fixed
-// label for the reason it does not.
-func (grants *sessionGrants) denial(session, peer, family string, tokens tokenSet) string {
+// authorize returns the ID of the grant permitting the request, or a reason
+// for rejecting it. A successful response can renew only that grant.
+func (grants *sessionGrants) authorize(session, peer, family string, tokens tokenSet) (id uint64, reason string) {
 	grants.mu.Lock()
 	defer grants.mu.Unlock()
 	key := sha256.Sum256([]byte(session))
 	grant, exists := grants.entries[key]
 	switch {
 	case !exists:
-		return "no_grant"
+		return 0, "no_grant"
 	case grant.isExpired(grants.now()):
 		delete(grants.entries, key)
-		return "grant_expired"
+		return 0, "grant_expired"
 	case !tokens[grant.token].isAuthorized():
 		delete(grants.entries, key)
-		return "grant_token_revoked"
+		return 0, "grant_token_revoked"
 	case !grant.active:
-		return "grant_pending"
+		return 0, "grant_pending"
 	case grant.peer != peer:
-		return "grant_address"
+		return 0, "grant_address"
 	case grant.family != family:
-		return "grant_media_type"
+		return 0, "grant_media_type"
 	}
-	return ""
+	return grant.id, ""
 }
 
-func (grants *sessionGrants) touch(session string) {
+func (grants *sessionGrants) touch(session string, id uint64) {
 	grants.mu.Lock()
 	defer grants.mu.Unlock()
 	key := sha256.Sum256([]byte(session))
-	if grant, exists := grants.entries[key]; exists {
+	if grant, exists := grants.entries[key]; exists && grant.id == id {
 		grant.lastUsed = grants.now()
 		grants.entries[key] = grant
 	}
@@ -478,13 +478,14 @@ func (gate *accessGate) serveSession(w http.ResponseWriter, r *http.Request, tok
 		gate.reject(w, r, http.StatusForbidden, reason)
 		return
 	}
-	if reason := gate.grants.denial(session, requestPeer(r), family, tokens); reason != "" {
+	id, reason := gate.grants.authorize(session, requestPeer(r), family, tokens)
+	if reason != "" {
 		gate.reject(w, r, http.StatusForbidden, reason)
 		return
 	}
 	gate.next.ServeHTTP(w, onUpstreamResponse(r, func(status int) {
 		if isSuccess(status) {
-			gate.grants.touch(session)
+			gate.grants.touch(session, id)
 		}
 	}))
 }

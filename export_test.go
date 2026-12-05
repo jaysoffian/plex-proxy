@@ -173,7 +173,7 @@ func TestExportAllClientTokensDisabled(t *testing.T) {
 	if len(store.tokens()) != 0 {
 		t.Fatal("disabled client tokens still cached")
 	}
-	if reason := grants.denial(testSession, "peer", "video", store.tokens()); reason != "grant_token_revoked" {
+	if _, reason := grants.authorize(testSession, "peer", "video", store.tokens()); reason != "grant_token_revoked" {
 		t.Fatalf("grant denial = %q", reason)
 	}
 }

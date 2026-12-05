@@ -47,7 +47,8 @@ func gateRequest(gate http.Handler, method, path, token, peer string) *httptest.
 }
 
 func (grants *sessionGrants) allows(session, peer, family string, tokens tokenSet) bool {
-	return grants.denial(session, peer, family, tokens) == ""
+	_, reason := grants.authorize(session, peer, family, tokens)
+	return reason == ""
 }
 
 func TestEnforcementRejectsBeforePlex(t *testing.T) {
@@ -210,12 +211,49 @@ func TestSessionExpiryAndPendingReservation(t *testing.T) {
 	}
 	finish, _ = grants.reserve(testSession, token, "peer", "video")
 	finish(true)
+	id, reason := grants.authorize(testSession, "peer", "video", hashes)
+	if reason != "" {
+		t.Fatal(reason)
+	}
 	for range int(sessionMaxAge / (5 * time.Minute)) {
 		now = now.Add(5 * time.Minute)
-		grants.touch(testSession)
+		grants.touch(testSession, id)
 	}
 	if grants.allows(testSession, "peer", "video", hashes) {
 		t.Fatal("active session exceeded its maximum age")
+	}
+}
+
+func TestLateResourceResponseCannotRenewReplacementGrant(t *testing.T) {
+	gate, _ := accessHarness(t)
+	now := time.Now()
+	gate.grants.now = func() time.Time { return now }
+	const oldPeer, newPeer = "203.0.113.1", "203.0.113.2"
+	start := func(peer string) {
+		t.Helper()
+		if w := gateRequest(gate, "GET", startPath, "shared-secret", peer); w.Code != http.StatusOK {
+			t.Fatalf("start from %s returned %d", peer, w.Code)
+		}
+	}
+	start(oldPeer)
+	// Hold the resource response headers until the client restarts elsewhere.
+	proxy := gate.next
+	gate.next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == segmentPath && requestPeer(r) == oldPeer {
+			start(newPeer)
+			now = now.Add(sessionIdleTTL / 2)
+		}
+		proxy.ServeHTTP(w, r)
+	})
+	if w := gateRequest(gate, "GET", segmentPath, "", oldPeer); w.Code != http.StatusOK {
+		t.Fatalf("in-flight resource returned %d", w.Code)
+	}
+	if !gate.grants.allows(testSession, newPeer, "video", gate.tokens.tokens()) {
+		t.Fatal("replacement grant was not active")
+	}
+	now = now.Add(sessionIdleTTL / 2)
+	if w := gateRequest(gate, "GET", segmentPath, "", newPeer); w.Code != http.StatusForbidden {
+		t.Fatalf("late resource response extended the replacement grant: status %d", w.Code)
 	}
 }
 
