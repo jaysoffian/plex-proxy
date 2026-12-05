@@ -47,9 +47,9 @@ The player must use the same IP address and request files from the same audio or
 
 The proxy remembers up to 1,024 sessions. It forgets a session after 10 minutes of inactivity, after 12 hours total, or when the token used to start it is removed. If all slots are in use or another token already has that session ID, the player can still start playback, but it must send its token with the playlist and media requests too.
 
-## Token freshness
+## Token cache
 
-The token cache is refreshed from `plex.tv` once a minute. New clients may have to wait that long to access the server. Revoked tokens may continue to work as long. Removing a token from the cache does not interrupt transfers or WebSockets that are already open. If a token refresh fails, the proxy keeps using the previously stored tokens, and `error.log` repeats the failure hourly until it recovers.
+The token cache is refreshed from `plex.tv` once a minute. New clients may have to wait that long to access the server. If a token refresh fails, the proxy keeps using the previously stored tokens, logging an error message hourly until refresh suceeds.
 
 ## Deployment
 
