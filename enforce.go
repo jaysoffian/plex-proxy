@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -187,31 +186,27 @@ func plainName(segment string) bool {
 		!strings.ContainsFunc(segment, func(r rune) bool { return r < 0x20 || r > 0x7e || r == '%' || r == '\\' })
 }
 
-// sessionResource recognizes a tokenless request for a file inside one
-// transcode session's directory, and checks that the request stays inside
-// that directory; see plainName.
-//
-// problem is empty for an eligible request and otherwise a fixed label naming
-// the first rule the request broke.
-func sessionResource(r *http.Request) (session, family, problem string) {
-	family, rest, ok := transcodeRoute(r.URL.Path)
+// sessionResourceDenial returns the first reason to reject a session resource
+// request, or "" if the request is eligible for a grant check.
+func sessionResourceDenial(r *http.Request, session string, resource []string) string {
 	switch {
-	case !ok || len(rest) < 2 || rest[0] != "session":
-		return "", "", "not_session_path"
 	case r.Method != http.MethodGet && r.Method != http.MethodHead:
-		return "", "", "session_method"
+		return "session_method"
 	case !clientParametersOnly(r.URL.RawQuery):
-		return "", "", "session_query"
+		return "session_query"
 	case r.URL.RawPath != "" || strings.ContainsAny(r.URL.Path, "%\\"):
-		return "", "", "session_encoding"
-	case !validSessionID(rest[1]):
-		return "", "", "session_id"
-	case len(rest) < 3 || len(rest) > 2+maxSessionDepth:
-		return "", "", "session_depth"
-	case !slices.ContainsFunc(rest[2:], func(segment string) bool { return !plainName(segment) }):
-		return rest[1], family, ""
+		return "session_encoding"
+	case !validSessionID(session):
+		return "session_id"
+	case len(resource) == 0 || len(resource) > maxSessionDepth:
+		return "session_depth"
 	}
-	return "", "", "session_name"
+	for _, segment := range resource {
+		if !plainName(segment) {
+			return "session_name"
+		}
+	}
+	return ""
 }
 
 // queryParameters counts the parameters in a raw query and how many of them
@@ -478,17 +473,18 @@ func (gate *accessGate) serveAuthorized(w http.ResponseWriter, r *http.Request, 
 // serveSession handles a tokenless request, which is forwarded only when it
 // names a media resource of a session its address already started.
 func (gate *accessGate) serveSession(w http.ResponseWriter, r *http.Request, tokens tokenSet) {
-	session, family, problem := sessionResource(r)
-	if problem == "" {
-		problem = gate.grants.denial(session, requestPeer(r), family, tokens)
-	}
-	switch problem {
-	case "":
-	case "not_session_path":
+	family, rest, ok := transcodeRoute(r.URL.Path)
+	if !ok || len(rest) < 2 || rest[0] != "session" {
 		gate.reject(w, r, http.StatusForbidden, "no_token")
 		return
-	default:
-		gate.reject(w, r, http.StatusForbidden, problem)
+	}
+	session := rest[1]
+	if reason := sessionResourceDenial(r, session, rest[2:]); reason != "" {
+		gate.reject(w, r, http.StatusForbidden, reason)
+		return
+	}
+	if reason := gate.grants.denial(session, requestPeer(r), family, tokens); reason != "" {
+		gate.reject(w, r, http.StatusForbidden, reason)
 		return
 	}
 	gate.next.ServeHTTP(w, onUpstreamResponse(r, func(status int) {
