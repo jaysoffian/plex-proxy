@@ -85,13 +85,14 @@ Use `-log-only` to forward requests without restriction while logging the reques
 `access.log` has one line per request, written when the request ends:
 
 ```
-time=… id=7 client=203.0.113.1 method=GET path=/library/sections status=200 result=forwarded token=shared token_ref=d3046ecc8dd3242a app="Plex for iOS" ms=14 plex_ms=12 bytes=3561
+time=… id=7 client=203.0.113.1 host=plex.example.org:32443 method=GET path=/library/sections status=200 result=forwarded token=shared token_ref=d3046ecc8dd3242a app="Plex for iOS" ms=14 plex_ms=12 bytes=3561
 ```
 
 | Field | Meaning |
 |---|---|
 | `id` | Request number since startup; `error.log` uses it to refer to a request |
 | `client` | Source address |
+| `host` | Client-requested hostname and optional port; identifies the URL used, not the incoming WAN interface |
 | `method`, `path` | The request, without its query string, which carries the token |
 | `status` | Status sent to the client; `499` means the client left before any response |
 | `result` | `forwarded` to PMS, `answered` by the proxy itself, or `rejected` |

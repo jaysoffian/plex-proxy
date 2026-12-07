@@ -31,11 +31,12 @@ func TestAccessLineIdentifiesRequestsWithoutCredentials(t *testing.T) {
 	}
 	request := httptest.NewRequest("GET", "https://example/video/:/transcode/universal/start.m3u8?"+query.Encode(), nil)
 	request.RemoteAddr = "203.0.113.9:1234"
+	request.Host = "plex2.home.soffian.org:32443"
 	request.Header.Set("Authorization", "Bearer authorization-secret")
 	request.Header.Set("Cookie", "session=cookie-secret")
 	line := accessLine(request, nil, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("12345")) })
 	wantReference := valueReference("bearer-secret")
-	want := "id=1 client=203.0.113.9 method=GET path=/video/:/transcode/universal/start.m3u8 status=200 result=forwarded token=unknown token_ref=" + wantReference + ` app="Plex Web" ms=`
+	want := "id=1 client=203.0.113.9 host=plex2.home.soffian.org:32443 method=GET path=/video/:/transcode/universal/start.m3u8 status=200 result=forwarded token=unknown token_ref=" + wantReference + ` app="Plex Web" ms=`
 	if !strings.HasPrefix(line, "time=") || !strings.Contains(line, want) || !strings.HasSuffix(line, " bytes=5\n") || strings.Count(line, "\n") != 1 {
 		t.Errorf("access line = %q, want it to contain %q", line, want)
 	}

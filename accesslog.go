@@ -135,7 +135,7 @@ func logAccess(access *slog.Logger, r *http.Request, found credential, record *r
 		status = http.StatusOK // net/http's default for a handler that wrote nothing
 	}
 
-	attrs := []any{"id", record.id, "client", requestPeer(r), "method", r.Method, "path", loggedPath(r.URL.Path),
+	attrs := []any{"id", record.id, "client", requestPeer(r), "host", truncated(r.Host, 256), "method", r.Method, "path", loggedPath(r.URL.Path),
 		"status", status, "result", record.result}
 	if record.reason != "" {
 		attrs = append(attrs, "reason", record.reason)
