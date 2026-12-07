@@ -46,7 +46,8 @@ var documentedPrefixes = []string{
 //	$ grep 'reason=invalid_path' /var/log/plexproxy/access.log |
 //	  sed 's/.*path=//; s/ status=.*//' | sort | uniq -c | sort -rn
 var observedPrefixes = []string{
-	"/:/websockets", // the notification socket as Plex Web and Infuse request it
+	"/:/websockets",      // the notification socket as Plex Web and Infuse request it
+	"/service/ultrablur", // Plex for Apple TV requests /service/ultrablur/colors
 }
 
 func hasPathPrefix(path string, prefixes []string) bool {

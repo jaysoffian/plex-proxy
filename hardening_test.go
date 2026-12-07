@@ -260,7 +260,9 @@ func TestPathRestriction(t *testing.T) {
 		"/video/:/transcode/universal/start.m3u8": true, "/photo/:/transcode": true,
 		"/:/websockets/notifications": true, "/:/websocket/notifications": true, "/:/timeline": true,
 		"/tv.plex.providers.epg.cloud:2/grid": true, "/services/ultrablur/colors": true,
-		"/player/timeline": false, "/player": false, "/system/services/searchOne": false,
+		"/service/ultrablur/colors": true, "/service/ultrablur-other/colors": false,
+		"/service/other/colors": false,
+		"/player/timeline":      false, "/player": false, "/system/services/searchOne": false,
 		"/:/plugins/com.example/prefs": false, "/services/other": false, "/librarything": false,
 		"/:/timelineX": false, "/video/:/other": false, "": false, "//library": false, "/Library": false,
 	} {
