@@ -15,7 +15,7 @@ The proxy runs as three processes in order to separate privileges:
       1. Fetch client tokens from `plex.tv` and returned their hashed values.
       2. Read the server's custom certificate file (`*.pfx`) and return its contents in PEM format.
 
-   - Every hour or when a new shared token appears, fetch account names from `plex.tv`. This is so that the `access.log` may record the token owner for each request.
+   - Every hour or when a new shared token appears, fetch account names from `plex.tv`. This is so that the `access.log` may record the token's username for each request.
 
    These tasks require reading Plex's `Preferences.xml`, so the supervisor runs the fetcher as the same UID that owns the `Preferences.xml` file. The supervisor stores the returned information under the `-run-dir <dir>` as `tokens.txt` and `certificate.pem` files, where they are able to be read by the proxy process.
 
