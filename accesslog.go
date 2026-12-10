@@ -144,6 +144,12 @@ func logAccess(access *slog.Logger, r *http.Request, found credential, record *r
 	if found.token != "" {
 		attrs = append(attrs, "token_ref", valueReference(found.token))
 	}
+	if found.user != "" {
+		attrs = append(attrs, "user", found.user)
+	}
+	if device := singleValue(r, found.query, "X-Plex-Device-Name"); device != "" {
+		attrs = append(attrs, "device", truncated(device, 128))
+	}
 	if app := singleValue(r, found.query, "X-Plex-Product"); app != "" {
 		attrs = append(attrs, "app", truncated(app, 40))
 	}

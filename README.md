@@ -8,13 +8,17 @@ The proxy runs as three processes in order to separate privileges:
 
 1. Supervisor. The main process which starts the next two. It writes the token, certificate, and log files. This process will normally run as root[^1], allowing it to run the other processes as separate unprivileged users.
 
-2. Fetcher. Once a minute, the supervisor runs the fetcher twice in a row to perform two separate tasks:
+2. Fetcher. Periodically, the supervisor runs the fetcher to retrieve various information on its behalf:
 
-   1. First, to fetch client tokens from `plex.tv`. Their hashes are returned to the supervisor.
-   2. Second, to read your server's custom certificate file (`*.pfx`). It is returned to the supervisor in PEM format.
+   - Every minute:
 
-   Both tasks require reading Plex's `Preferences.xml`, the first to read your server credential (`PlexOnlineToken`), the second to get the path and password of the custom certificate. The supervisor runs the fetcher as the same UID that owns the `Preferences.xml` file and stores the token hashes and certificate returned to it under the `-run-dir <dir>` as `tokens.txt` and `certificate.pem` files, where they are able to be read by the proxy process.
-   
+      1. Fetch client tokens from `plex.tv` and returned their hashed values.
+      2. Read the server's custom certificate file (`*.pfx`) and return its contents in PEM format.
+
+   - Every hour or when a new shared token appears, fetch account names from `plex.tv`. This is so that the `access.log` may record the token owner for each request.
+
+   These tasks require reading Plex's `Preferences.xml`, so the supervisor runs the fetcher as the same UID that owns the `Preferences.xml` file. The supervisor stores the returned information under the `-run-dir <dir>` as `tokens.txt` and `certificate.pem` files, where they are able to be read by the proxy process.
+
 3. Proxy. This process performs the actual request validation and proxying. The supervisor runs this process as the specified `-user <user>`. This process needs only to read the TLS and token files. It does not hold (and should not be able to access) the PMS server credential.
 
 [^1]: Though `plexproxy` is designed to be started as root, it may be run as an unprivileged user. In this case, all three processes will run as that same unprivileged user which must be able to read `Preferences.xml`. This is less secure.
@@ -49,7 +53,7 @@ The proxy remembers up to 1,024 sessions. It forgets a session after 10 minutes 
 
 ## Token cache
 
-The token cache is refreshed from `plex.tv` once a minute. New clients may have to wait that long to access the server. If a token refresh fails, the proxy keeps using the previously stored tokens, logging an error message hourly until refresh suceeds.
+The token cache is refreshed from `plex.tv` once a minute. New clients may have to wait that long to access the server. If a token refresh fails, the proxy keeps using the previously stored tokens, logging an error message hourly until refresh succeeds.
 
 ## Deployment
 
@@ -85,7 +89,7 @@ Use `-log-only` to forward requests without restriction while logging the reques
 `access.log` has one line per request, written when the request ends:
 
 ```
-time=… id=7 client=203.0.113.1 host=plex.example.org:32443 method=GET path=/library/sections status=200 result=forwarded token=shared token_ref=d3046ecc8dd3242a app="Plex for iOS" ms=14 plex_ms=12 bytes=3561
+time=… id=7 client=203.0.113.1 host=plex.example.org:32443 method=GET path=/library/sections status=200 result=forwarded token=shared token_ref=d3046ecc8dd3242a user=example-user device="Living Room TV" app="Plex for Amazon FireTV" ms=14 plex_ms=12 bytes=3561
 ```
 
 | Field | Meaning |
@@ -99,6 +103,8 @@ time=… id=7 client=203.0.113.1 host=plex.example.org:32443 method=GET path=/li
 | `reason` | Why a request was rejected (see below) |
 | `token` | `owner`, `shared`, `none`, `unknown`, `ambiguous` or `malformed` |
 | `token_ref` | Short hash of the token: the same for every request using that token |
+| `user` | Account associated with the token, when available from the owner's Plex preferences or the server's sharing list. An account without a username appears as `id:<number>` |
+| `device` | Friendly name supplied by the client in the `X-Plex-Device-Name` header or query parameter, when unambiguous |
 | `app` | The client's `X-Plex-Product`, when it sent one |
 | `session`, `grant` | On a playback start: the session it named and whether tokenless access was `created` or `declined` |
 | `ms`, `plex_ms` | Total time, and time until PMS's response headers |

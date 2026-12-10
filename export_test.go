@@ -2,18 +2,22 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"software.sslmate.com/src/go-pkcs12"
 )
@@ -36,12 +40,12 @@ func TestParseServerAccessTokens(t *testing.T) {
 		t.Fatalf("hashes=%d", len(hashes))
 	}
 	for i := range 15 {
-		if hashes[sha256.Sum256([]byte(fmt.Sprintf("owner-%d", i)))] != "owner" {
+		if hashes[sha256.Sum256([]byte(fmt.Sprintf("owner-%d", i)))].class != "owner" {
 			t.Errorf("missing owner %d", i)
 		}
 	}
 	for i := range 6 {
-		if hashes[sha256.Sum256([]byte(fmt.Sprintf("shared-%d", i)))] != "shared" {
+		if hashes[sha256.Sum256([]byte(fmt.Sprintf("shared-%d", i)))].class != "shared" {
 			t.Errorf("missing shared user %d", i)
 		}
 	}
@@ -58,7 +62,7 @@ func TestDisabledAndDuplicateAccessTokens(t *testing.T) {
 	if err != nil || len(hashes) != 1 {
 		t.Fatalf("hashes=%v err=%v", hashes, err)
 	}
-	if hashes[sha256.Sum256([]byte("browser"))] != "owner" {
+	if hashes[sha256.Sum256([]byte("browser"))].class != "owner" {
 		t.Fatal("missing enabled browser token")
 	}
 }
@@ -98,7 +102,7 @@ func testPreferences(t *testing.T) string {
 func exportDirectly(t *testing.T, destination string, options fileOptions) error {
 	t.Helper()
 	preferences := testPreferences(t)
-	return exportTokens(func() (tokenSet, error) { return fetchTokens(preferences) }, destination, options)
+	return exportTokens(t.Context(), func() (tokenSet, error) { return fetchTokens(preferences) }, nil, destination, options)
 }
 
 func TestExportTokens(t *testing.T) {
@@ -112,7 +116,7 @@ func TestExportTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 	hashes := snapshot.hashes
-	if len(hashes) != 2 || hashes[sha256.Sum256([]byte("browser-secret"))] != "owner" || hashes[sha256.Sum256([]byte("family-secret"))] != "shared" {
+	if len(hashes) != 2 || hashes[sha256.Sum256([]byte("browser-secret"))].class != "owner" || hashes[sha256.Sum256([]byte("family-secret"))].class != "shared" {
 		t.Fatal("exported hashes cannot be classified correctly by the proxy")
 	}
 	data, err := os.ReadFile(outputPath)
@@ -337,5 +341,133 @@ func TestExportCertificateRewritesOnlyOnChange(t *testing.T) {
 	}
 	if err := export(); err == nil {
 		t.Fatal("accepted a symlink to an identical certificate")
+	}
+}
+
+func TestAccountAndDeviceInAccessLog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "Preferences.xml")
+	if err := os.WriteFile(path, []byte(`<Preferences PlexOnlineToken="server-key" PlexOnlineUsername="owner-name" ProcessedMachineIdentifier="server-id"/>`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	orig := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = orig })
+	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		var body string
+		switch r.URL.Path {
+		case "/api/v2/server/access_tokens":
+			body = `<tokens><token token="a" owned="1"/><token token="b"><invited/></token><token token="d"><invited/></token></tokens>`
+		case "/api/servers/server-id/shared_servers":
+			if r.Header.Get("X-Plex-Token") != "server-key" {
+				t.Fatal("missing server credential")
+			}
+			body = `<MediaContainer><SharedServer accessToken="b" username="shared name" userID="7"/><SharedServer accessToken="c" username="removed"/><SharedServer accessToken="d" username="" userID="42"/></MediaContainer>`
+		default:
+			t.Fatalf("unexpected endpoint %s", r.URL.Path)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	destination := filepath.Join(t.TempDir(), "tokens.txt")
+	names := &sharedNames{logger: slog.New(slog.DiscardHandler), lookup: func(context.Context) (tokenSet, error) {
+		// As the supervisor receives them: through the fetcher's output.
+		found, err := fetchSharedNames(path)
+		if err != nil {
+			return nil, err
+		}
+		return parseTokens(strings.NewReader(formattedTokenHashes(found)))
+	}}
+	if err := exportTokens(t.Context(), func() (tokenSet, error) { return fetchTokens(path) }, names, destination, fileOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := readTokenSnapshot(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ key, role, user string }{{"a", "owner", "owner-name"}, {"b", "shared", "shared name"}, {"c", "unknown", ""}, {"d", "shared", "id:42"}} {
+		r, _ := http.NewRequest("GET", "http://example/?X-Plex-Device-Name=Living+Room", nil)
+		r.Header.Set(tokenName, tc.key)
+		r.Header.Set("X-Plex-Username", "untrusted")
+		line := accessLine(r, snapshot.hashes, func(http.ResponseWriter, *http.Request) {})
+		if !strings.Contains(line, " token="+tc.role+" ") || !strings.Contains(line, ` device="Living Room" `) {
+			t.Fatal(line)
+		}
+		if tc.user == "" {
+			if strings.Contains(line, " user=") {
+				t.Fatal(line)
+			}
+		} else if !strings.Contains(line, " user="+tc.user+" ") && !strings.Contains(line, fmt.Sprintf(" user=%q ", tc.user)) {
+			t.Fatal(line)
+		}
+	}
+}
+
+func TestSharedNamesAreCachedInTheTokenFile(t *testing.T) {
+	digest := func(token string) tokenDigest { return sha256.Sum256([]byte(token)) }
+	list := tokenSet{digest("owner"): {class: classOwner, user: "me"}, digest("one"): {class: classShared}}
+	fetch := func() (tokenSet, error) { return maps.Clone(list), nil }
+	found := tokenSet{digest("one"): {class: classShared, user: "first"}}
+	var lookups int
+	var failure error
+	var log bytes.Buffer
+	names := &sharedNames{logger: slog.New(slog.NewTextHandler(&log, nil)), lookup: func(context.Context) (tokenSet, error) {
+		lookups++
+		return found, failure
+	}}
+	destination := filepath.Join(t.TempDir(), "tokens.txt")
+	export := func(wantLookups int, want map[string]string) {
+		t.Helper()
+		if err := exportTokens(t.Context(), fetch, names, destination, fileOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		snapshot, err := readTokenSnapshot(destination)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lookups != wantLookups || len(snapshot.hashes) != len(want) {
+			t.Fatalf("lookups=%d, want %d; tokens=%d, want %d", lookups, wantLookups, len(snapshot.hashes), len(want))
+		}
+		for token, user := range want {
+			if got := snapshot.hashes[digest(token)].user; got != user {
+				t.Fatalf("%s: user=%q, want %q", token, got, user)
+			}
+		}
+	}
+	export(1, map[string]string{"owner": "me", "one": "first"})
+	// Nothing new: the names come from the file, not from plex.tv.
+	export(1, map[string]string{"owner": "me", "one": "first"})
+
+	// A new token is looked up at once. While that fails, known names stay
+	// and the failure is logged once.
+	list[digest("two")] = tokenEntry{class: classShared}
+	failure = errors.New("sharing-list request failed: HTTP 503")
+	export(2, map[string]string{"owner": "me", "one": "first", "two": ""})
+	export(3, map[string]string{"owner": "me", "one": "first", "two": ""})
+	if strings.Count(log.String(), "lookup failed") != 1 {
+		t.Fatalf("log: %s", log.String())
+	}
+	failure, found = nil, tokenSet{digest("one"): {class: classShared, user: "renamed"}}
+	export(4, map[string]string{"owner": "me", "one": "renamed", "two": ""})
+	if !strings.Contains(log.String(), "recovered") {
+		t.Fatalf("log: %s", log.String())
+	}
+	// A token the sharing list does not name is not asked about again.
+	export(4, map[string]string{"owner": "me", "one": "renamed", "two": ""})
+
+	// A new supervisor starts from the file, and a failed first lookup
+	// keeps its names. A revoked token goes regardless.
+	delete(list, digest("two"))
+	failure = errors.New("sharing-list request failed: HTTP 503")
+	names = &sharedNames{logger: names.logger, lookup: names.lookup}
+	export(5, map[string]string{"owner": "me", "one": "renamed"})
+
+	// The periodic lookup picks up a rename.
+	failure, found = nil, tokenSet{digest("one"): {class: classShared, user: "again"}}
+	export(6, map[string]string{"owner": "me", "one": "again"})
+	export(6, map[string]string{"owner": "me", "one": "again"})
+	names.checked = time.Now().Add(-nameRefresh)
+	found = tokenSet{digest("one"): {class: classShared, user: "later"}}
+	export(7, map[string]string{"owner": "me", "one": "later"})
+
+	if a, b := tokenSetReference(tokenSet{digest("one"): {class: classShared}}), tokenSetReference(tokenSet{digest("one"): {class: classShared, user: "x"}}); a != b {
+		t.Fatal("a name changed the token-set reference")
 	}
 }

@@ -229,7 +229,7 @@ func TestFetcherOutputIsAcceptedOnlyWhenCompleteAndValid(t *testing.T) {
 		})
 	}
 	tokens, err := fetch(t.Context(), "fetched")
-	if err != nil || len(tokens) != 2 || tokens[sha256.Sum256([]byte("a"))] != classOwner || tokens[sha256.Sum256([]byte("b"))] != classShared {
+	if err != nil || len(tokens) != 2 || tokens[sha256.Sum256([]byte("a"))].class != classOwner || tokens[sha256.Sum256([]byte("b"))].class != classShared {
 		t.Fatalf("fetched tokens = %v, %v", tokens, err)
 	}
 	if _, err := fetch(t.Context(), "fetch-failed"); err == nil || err.Error() != "token fetcher: server access-token request failed: HTTP 503" {

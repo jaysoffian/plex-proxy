@@ -95,7 +95,7 @@ func TestServeProxyLifecycle(t *testing.T) {
 	defer upstream.Close()
 	target, _ := url.Parse(upstream.URL)
 	tokenPath := filepath.Join(t.TempDir(), "tokens.txt")
-	if err := writeTokenHashes(tokenPath, tokenSet{sha256.Sum256([]byte("owner-secret")): classOwner}, fileOptions{}); err != nil {
+	if err := writeTokenHashes(tokenPath, tokenSet{sha256.Sum256([]byte("owner-secret")): {class: classOwner}}, fileOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	options := proxyOptions{listen: freeAddress(t), upstream: target, tokenFile: tokenPath, headerTimeout: time.Second}
@@ -169,7 +169,7 @@ func TestServeProxyRefusesAnOpenPlex(t *testing.T) {
 	defer upstream.Close()
 	target, _ := url.Parse(upstream.URL)
 	tokenPath := filepath.Join(t.TempDir(), "tokens.txt")
-	if err := writeTokenHashes(tokenPath, tokenSet{sha256.Sum256([]byte("owner-secret")): classOwner}, fileOptions{}); err != nil {
+	if err := writeTokenHashes(tokenPath, tokenSet{sha256.Sum256([]byte("owner-secret")): {class: classOwner}}, fileOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	options := proxyOptions{listen: freeAddress(t), upstream: target, tokenFile: tokenPath, headerTimeout: time.Second}

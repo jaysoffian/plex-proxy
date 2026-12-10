@@ -48,6 +48,7 @@ func presented(r *http.Request, query url.Values, name string) (value string, co
 // credential is the outcome of inspecting a request's token.
 type credential struct {
 	class tokenClass
+	user  string
 	token string     // the token itself; empty unless exactly one was presented
 	query url.Values // parsed query; nil when malformed
 }
@@ -75,11 +76,11 @@ func classify(r *http.Request, tokens tokenSet) credential {
 		return result
 	}
 	result.token = token
-	switch class, known := tokens[sha256.Sum256([]byte(token))]; {
+	switch entry, known := tokens[sha256.Sum256([]byte(token))]; {
 	case token == "":
 		result.class = classNone
 	case known:
-		result.class = class
+		result.class, result.user = entry.class, entry.user
 	default:
 		result.class = classUnknown
 	}

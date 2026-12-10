@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -35,8 +36,12 @@ func (class tokenClass) isAuthorized() bool { return class == classOwner || clas
 
 type tokenDigest = [sha256.Size]byte
 
-// tokenSet maps the SHA-256 of each accepted token to its role.
-type tokenSet map[tokenDigest]tokenClass
+type tokenEntry struct {
+	class tokenClass
+	user  string
+}
+
+type tokenSet map[tokenDigest]tokenEntry
 
 func parseTokens(input io.Reader) (tokenSet, error) {
 	tokens := make(tokenSet)
@@ -47,7 +52,7 @@ func parseTokens(input io.Reader) (tokenSet, error) {
 			continue
 		}
 		fields := strings.Fields(line)
-		if len(fields) != 2 || !tokenClass(fields[0]).isAuthorized() {
+		if (len(fields) != 2 && len(fields) != 3) || !tokenClass(fields[0]).isAuthorized() {
 			return nil, fmt.Errorf("invalid token entry on line %d", number)
 		}
 		class := tokenClass(fields[0])
@@ -59,10 +64,18 @@ func parseTokens(input io.Reader) (tokenSet, error) {
 		if _, err := hex.Decode(digest[:], []byte(fields[1])); err != nil {
 			return nil, fmt.Errorf("invalid hash on line %d", number)
 		}
-		if previous, exists := tokens[digest]; exists && previous != class {
+		entry := tokenEntry{class: class}
+		if len(fields) == 3 {
+			name, err := base64.RawURLEncoding.DecodeString(fields[2])
+			if err != nil {
+				return nil, fmt.Errorf("invalid username encoding on line %d", number)
+			}
+			entry.user = string(name)
+		}
+		if previous, exists := tokens[digest]; exists && previous != entry {
 			return nil, fmt.Errorf("conflicting token entry on line %d", number)
 		}
-		tokens[digest] = class
+		tokens[digest] = entry
 	}
 	return tokens, scanner.Err()
 }

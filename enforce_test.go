@@ -174,7 +174,7 @@ func TestRevokedTokenInvalidatesSessionWithoutRestart(t *testing.T) {
 	gate, calls := accessHarness(t)
 	base := "/video/:/transcode/universal/"
 	gateRequest(gate, "GET", base+"start.m3u8?session="+testSession, "shared-secret", "203.0.113.1")
-	if err := writeTokenHashes(gate.tokens.path, tokenSet{sha256.Sum256([]byte("owner-secret")): "owner"}, fileOptions{}); err != nil {
+	if err := writeTokenHashes(gate.tokens.path, tokenSet{sha256.Sum256([]byte("owner-secret")): {class: "owner"}}, fileOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := gate.tokens.reload(); err != nil {
@@ -196,7 +196,7 @@ func TestSessionExpiryAndPendingReservation(t *testing.T) {
 	now := time.Now()
 	grants.now = func() time.Time { return now }
 	token := sha256.Sum256([]byte("token"))
-	hashes := tokenSet{token: "shared"}
+	hashes := tokenSet{token: {class: "shared"}}
 	finish, ok := grants.reserve(testSession, token, "peer", "video")
 	if !ok || grants.allows(testSession, "peer", "video", hashes) {
 		t.Fatal("pending reservation is already usable")
@@ -290,11 +290,11 @@ func TestExpiredStartCannotActivateAReusedSession(t *testing.T) {
 		t.Fatal("expired reservation was not reclaimed")
 	}
 	oldFinish(true)
-	if grants.allows(testSession, "peer", "video", tokenSet{newToken: "owner"}) {
+	if grants.allows(testSession, "peer", "video", tokenSet{newToken: {class: "owner"}}) {
 		t.Fatal("late response from old start activated a different principal's reservation")
 	}
 	newFinish(true)
-	if !grants.allows(testSession, "peer", "video", tokenSet{newToken: "owner"}) {
+	if !grants.allows(testSession, "peer", "video", tokenSet{newToken: {class: "owner"}}) {
 		t.Fatal("new start did not activate its reservation")
 	}
 }

@@ -117,6 +117,16 @@ func fetchFromChild(ctx context.Context, newChild func(context.Context) (*exec.C
 	return tokens, nil
 }
 
+// namesFromChild returns the account names a fetcher printed, in the token
+// file's format.
+func namesFromChild(ctx context.Context, newChild func(context.Context) (*exec.Cmd, error)) (tokenSet, error) {
+	output, err := runFetcher(ctx, newChild)
+	if err != nil {
+		return nil, err
+	}
+	return parseTokens(output)
+}
+
 // certificateFromChild returns the PEM a fetcher printed, accepted only as a
 // private key with its matching certificate.
 func certificateFromChild(ctx context.Context, newChild func(context.Context) (*exec.Cmd, error)) ([]byte, error) {

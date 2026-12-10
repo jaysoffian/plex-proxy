@@ -59,7 +59,7 @@ func TestValidTokenStartIsNeverBlockedByGrants(t *testing.T) {
 
 func TestOverlappingStartsKeepSuccessfulGrant(t *testing.T) {
 	token := sha256.Sum256([]byte("token"))
-	hashes := tokenSet{token: "shared"}
+	hashes := tokenSet{token: {class: "shared"}}
 	for _, order := range []string{"success-first", "failure-first"} {
 		grants := newSessionGrants()
 		first, _ := grants.reserve(testSession, token, "peer", "video")

@@ -74,7 +74,9 @@ func parseUpstream(value string) (*url.URL, error) {
 // token file, the certificate file and the logs. It starts the proxy
 // (workerVariable) and, once a minute, short-lived fetchers (fetcherVariable),
 // which read Preferences.xml: one asks plex.tv for the token list with the
-// server credential, the other decodes Plex's custom certificate. Started as
+// server credential, the other decodes Plex's custom certificate. A third,
+// run only when a shared token is new or once an hour, asks plex.tv for the
+// account names of shared tokens. Started as
 // root, the proxy runs as -user and the fetchers as the owner of
 // Preferences.xml.
 const (
@@ -82,6 +84,7 @@ const (
 	fetcherVariable = "PLEXPROXY_FETCHER"
 
 	fetcherTokens      = "tokens"
+	fetcherNames       = "names"
 	fetcherCertificate = "certificate"
 )
 
@@ -126,6 +129,13 @@ func start(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		_, err = io.WriteString(stdout, formattedTokenHashes(tokens))
 		return err
+	case fetcherNames:
+		names, err := fetchSharedNames(*preferences)
+		if err != nil {
+			return err
+		}
+		_, err = io.WriteString(stdout, formattedTokenHashes(names))
+		return err
 	case fetcherCertificate:
 		certificate, err := readPlexCertificate(*preferences)
 		if err != nil {
@@ -136,7 +146,7 @@ func start(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	case "":
 		// Continue with worker or supervisor startup.
 	default:
-		return fmt.Errorf("invalid %s: expected %q or %q", fetcherVariable, fetcherTokens, fetcherCertificate)
+		return fmt.Errorf("invalid %s: expected %q, %q or %q", fetcherVariable, fetcherTokens, fetcherNames, fetcherCertificate)
 	}
 	if os.Getenv(workerVariable) != "" {
 		return serveProxy(ctx, options, newAccessLogger(stdout), slog.New(slog.NewTextHandler(stderr, nil)))
@@ -180,10 +190,13 @@ func start(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return fetcher, nil
 		}
 	}
+	names := &sharedNames{logger: logger, lookup: func(ctx context.Context) (tokenSet, error) {
+		return namesFromChild(ctx, fetcher(fetcherNames))
+	}}
 	files := []*refreshedFile{
 		{name: "token", kept: "list", path: options.tokenFile, export: func(ctx context.Context) error {
 			fetch := func() (tokenSet, error) { return fetchFromChild(ctx, fetcher(fetcherTokens)) }
-			return exportTokens(fetch, options.tokenFile, fileOptions)
+			return exportTokens(ctx, fetch, names, options.tokenFile, fileOptions)
 		}},
 		{name: "certificate", kept: "certificate", path: options.certificate, export: func(ctx context.Context) error {
 			fetch := func() ([]byte, error) { return certificateFromChild(ctx, fetcher(fetcherCertificate)) }

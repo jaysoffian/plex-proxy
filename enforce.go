@@ -328,7 +328,7 @@ func (grants *sessionGrants) authorize(session, peer, family string, tokens toke
 	case grant.isExpired(grants.now()):
 		delete(grants.entries, key)
 		return 0, "grant_expired"
-	case !tokens[grant.token].isAuthorized():
+	case !tokens[grant.token].class.isAuthorized():
 		delete(grants.entries, key)
 		return 0, "grant_token_revoked"
 	case !grant.active:

@@ -14,7 +14,7 @@ import (
 func testTokenStore(t *testing.T) *tokenStore {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "tokens.txt")
-	hashes := tokenSet{sha256.Sum256([]byte("owner-secret")): "owner", sha256.Sum256([]byte("shared-secret")): "shared"}
+	hashes := tokenSet{sha256.Sum256([]byte("owner-secret")): {class: "owner"}, sha256.Sum256([]byte("shared-secret")): {class: "shared"}}
 	if err := writeTokenHashes(path, hashes, fileOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func testTokenStore(t *testing.T) *tokenStore {
 func TestTokenReloadAtomicReplacement(t *testing.T) {
 	store := testTokenStore(t)
 	previous := store.current.Load()
-	next := tokenSet{sha256.Sum256([]byte("new-owner")): "owner", sha256.Sum256([]byte("new-shared")): "shared"}
+	next := tokenSet{sha256.Sum256([]byte("new-owner")): {class: "owner"}, sha256.Sum256([]byte("new-shared")): {class: "shared"}}
 	if err := writeTokenHashes(store.path, next, fileOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -39,10 +39,10 @@ func TestTokenReloadAtomicReplacement(t *testing.T) {
 	if changed, err := store.reload(); err != nil || !changed {
 		t.Fatalf("reload changed=%t err=%v", changed, err)
 	}
-	if store.current.Load().hashes[sha256.Sum256([]byte("new-owner"))] != "owner" {
+	if store.current.Load().hashes[sha256.Sum256([]byte("new-owner"))].class != "owner" {
 		t.Fatal("new credential was not published")
 	}
-	if previous.hashes[sha256.Sum256([]byte("owner-secret"))] != "owner" {
+	if previous.hashes[sha256.Sum256([]byte("owner-secret"))].class != "owner" {
 		t.Fatal("reload mutated the snapshot used by an existing request")
 	}
 	if changed, err := store.reload(); err != nil || changed {
@@ -88,11 +88,11 @@ func TestAutomaticTokenReloadWithConcurrentReaders(t *testing.T) {
 	defer workers.Wait()
 	defer cancel()
 	digest := sha256.Sum256([]byte("fresh-token"))
-	if err := writeTokenHashes(store.path, tokenSet{digest: "shared"}, fileOptions{}); err != nil {
+	if err := writeTokenHashes(store.path, tokenSet{digest: {class: "shared"}}, fileOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(2 * time.Second)
-	for store.current.Load().hashes[digest] != "shared" {
+	for store.current.Load().hashes[digest].class != "shared" {
 		if time.Now().After(deadline) {
 			t.Fatal("watcher did not load new token")
 		}
