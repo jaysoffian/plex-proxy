@@ -86,30 +86,20 @@ Use `-log-dir <path>` to have `plexproxy` write `access.log` and `error.log`, ea
 
 Use `-log-only` to forward requests without restriction while logging the requests. This mode is intended only for development and debugging.
 
-`access.log` has one line per request, written when the request ends:
+Requests are written to the `access.log` when the request ends:
 
 ```
 time=… id=7 client=203.0.113.1 host=plex.example.org:32443 method=GET path=/library/sections status=200 result=forwarded token=shared token_ref=d3046ecc8dd3242a user=example-user device="Living Room TV" app="Plex for Amazon FireTV" ms=14 plex_ms=12 bytes=3561
 ```
 
-| Field | Meaning |
-|---|---|
-| `id` | Request number since startup; `error.log` uses it to refer to a request |
-| `client` | Source address |
-| `host` | Client-requested hostname and optional port; identifies the URL used, not the incoming WAN interface |
-| `method`, `path` | The request, without its query string, which carries the token |
-| `status` | Status sent to the client; `499` means the client left before any response |
-| `result` | `forwarded` to PMS, `answered` by the proxy itself, or `rejected` |
-| `reason` | Why a request was rejected (see below) |
-| `token` | `owner`, `shared`, `none`, `unknown`, `ambiguous` or `malformed` |
-| `token_ref` | Short hash of the token: the same for every request using that token |
-| `user` | Account associated with the token, when available from the owner's Plex preferences or the server's sharing list. An account without a username appears as `id:<number>` |
-| `device` | Friendly name supplied by the client in the `X-Plex-Device-Name` header or query parameter, when unambiguous |
-| `app` | The client's `X-Plex-Product`, when it sent one |
-| `session`, `grant` | On a playback start: the session it named and whether tokenless access was `created` or `declined` |
-| `ms`, `plex_ms` | Total time, and time until PMS's response headers |
-| `bytes` | Response body bytes sent to the client; absent for WebSockets |
-| `error` | Present only when the response did not complete: `client_closed`, `plex_timeout`, `plex_connection_refused`, `plex_interrupted`, … |
+Most fields are self-explanatory. The others:
+
+- `status` is the status sent to the client; `499` means the client left before any response.
+- `result` is `forwarded` to PMS, `answered` by the proxy itself, or `rejected`, in which case `reason` says why (see below).
+- `token` is `owner`, `shared`, `none`, `unknown`, `ambiguous` or `malformed`. `token_ref` is a short hash of the token: the same for every request using that token.
+- `user` is the account associated with the token; an account without a username appears as `id:<number>`. `device` and `app` are reported by the client itself in the request.
+- `session` and `grant` indicate playback start: the session and whether tokenless access was `created` or `declined`.
+- `ms` is total request time and `plex_ms` the time until PMS's response headers.
 
 Rejection reasons:
 
@@ -125,7 +115,7 @@ Rejection reasons:
 | `no_grant`, `grant_expired`, `grant_pending` | No live playback session with that ID |
 | `grant_address`, `grant_media_type`, `grant_token_revoked` | The session exists but was started from another address, for another media type, or with a token since revoked |
 
-`error.log` has everything that is not a request: startup (`msg=listening`), waiting for PMS, token reloads and refresh failures, certificate reloads, TLS handshake errors, failures to reach PMS, and shutdown.
+`error.log` has everything that is not a request.
 
 Tokens are never logged.
 
