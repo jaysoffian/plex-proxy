@@ -144,7 +144,7 @@ func upstreamStub(t *testing.T, probeStatus *atomic.Int64) (*http.Client, *url.U
 			}
 			w.WriteHeader(int(probeStatus.Load()))
 		case "/identity":
-			fmt.Fprintf(w, `<MediaContainer machineIdentifier="%s" claimed="1" version="1.2.3"/>`, strings.Repeat("a", 40))
+			fmt.Fprintf(w, `{"MediaContainer":{"size":0,"machineIdentifier":"%s","claimed":true,"version":"1.2.3"}}`, strings.Repeat("a", 40))
 		default:
 			t.Errorf("unexpected upstream check path %s", r.URL.Path)
 		}
@@ -158,11 +158,11 @@ func TestUpstreamMustRequireAuthentication(t *testing.T) {
 	var status atomic.Int64
 	client, target := upstreamStub(t, &status)
 	status.Store(401)
-	if identity, err := checkUpstream(client, target, true); err != nil || !strings.Contains(string(identity), `version="1.2.3"`) {
+	if identity, err := checkUpstream(client, target, true); err != nil || !strings.Contains(string(identity.xml), `version="1.2.3"`) {
 		t.Fatalf("protected upstream rejected: %v", err)
 	}
 	if identity, err := checkUpstream(client, target, false); err != nil || identity != nil {
-		t.Fatalf("log-only probe returned identity %q, error %v", identity, err)
+		t.Fatalf("log-only probe returned identity %v, error %v", identity, err)
 	}
 	status.Store(200)
 	if _, err := checkUpstream(client, target, true); !errors.Is(err, errUpstreamOpen) {
@@ -177,17 +177,17 @@ func TestUpstreamMustRequireAuthentication(t *testing.T) {
 func TestStartupWaitsForPlexButNotForAnOpenOne(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 	attempts := 0
-	identity, err := waitForUpstream(t.Context(), func() ([]byte, error) {
+	identity, err := waitForUpstream(t.Context(), func() (*cachedIdentity, error) {
 		if attempts++; attempts < 3 {
 			return nil, errors.New("starting")
 		}
-		return []byte("identity"), nil
+		return &cachedIdentity{xml: []byte("identity")}, nil
 	}, time.Millisecond, logger)
-	if err != nil || string(identity) != "identity" || attempts != 3 {
-		t.Fatalf("did not wait for Plex: %q, %v after %d attempts", identity, err, attempts)
+	if err != nil || string(identity.xml) != "identity" || attempts != 3 {
+		t.Fatalf("did not wait for Plex: %v, %v after %d attempts", identity, err, attempts)
 	}
 	attempts = 0
-	_, err = waitForUpstream(t.Context(), func() ([]byte, error) { attempts++; return nil, errUpstreamOpen }, time.Millisecond, logger)
+	_, err = waitForUpstream(t.Context(), func() (*cachedIdentity, error) { attempts++; return nil, errUpstreamOpen }, time.Millisecond, logger)
 	if !errors.Is(err, errUpstreamOpen) || attempts != 1 {
 		t.Fatal("kept retrying an open upstream")
 	}

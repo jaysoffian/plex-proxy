@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -39,7 +42,7 @@ const probeClient = "8.8.8.8"
 // forwards, because Plex judges a forwarded request by that address rather
 // than by the proxy's own. It runs once, at startup; restart plexproxy after
 // upgrading or reconfiguring Plex.
-func checkUpstream(client *http.Client, target *url.URL, needIdentity bool) ([]byte, error) {
+func checkUpstream(client *http.Client, target *url.URL, needIdentity bool) (*cachedIdentity, error) {
 	probeURL := *target
 	probeURL.Path, probeURL.RawPath, probeURL.RawQuery = "/library/sections", "", ""
 	probe, err := http.NewRequest(http.MethodGet, probeURL.String(), nil)
@@ -67,7 +70,7 @@ func checkUpstream(client *http.Client, target *url.URL, needIdentity bool) ([]b
 
 // waitForUpstream retries until Plex is reachable and verified. It gives up
 // only when Plex is open, which no amount of waiting repairs.
-func waitForUpstream(ctx context.Context, check func() ([]byte, error), interval time.Duration, logger *slog.Logger) ([]byte, error) {
+func waitForUpstream(ctx context.Context, check func() (*cachedIdentity, error), interval time.Duration, logger *slog.Logger) (*cachedIdentity, error) {
 	warned := false
 	for {
 		identity, err := check()
@@ -86,10 +89,19 @@ func waitForUpstream(ctx context.Context, check func() ([]byte, error), interval
 	}
 }
 
-func cacheIdentity(client *http.Client, target *url.URL) ([]byte, error) {
+type cachedIdentity struct {
+	xml, json []byte
+}
+
+func cacheIdentity(client *http.Client, target *url.URL) (*cachedIdentity, error) {
 	identityURL := *target
 	identityURL.Path, identityURL.RawPath, identityURL.RawQuery = "/identity", "", ""
-	response, err := client.Get(identityURL.String())
+	request, err := http.NewRequest(http.MethodGet, identityURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Accept", "application/json")
+	response, err := client.Do(request)
 	if err != nil {
 		return nil, errors.New("cannot cache Plex identity; check upstream connectivity")
 	}
@@ -101,22 +113,68 @@ func cacheIdentity(client *http.Client, target *url.URL) ([]byte, error) {
 	if err != nil || len(data) > 64<<10 {
 		return nil, errors.New("cannot read Plex identity")
 	}
-	var identity struct {
-		XMLName xml.Name `xml:"MediaContainer"`
-		Size    string   `xml:"size,attr"`
-		Claimed string   `xml:"claimed,attr"`
-		ID      string   `xml:"machineIdentifier,attr"`
-		Version string   `xml:"version,attr"`
+	var document struct {
+		Identity struct {
+			Size       int      `json:"size" xml:"size,attr"`
+			APIVersion string   `json:"apiVersion,omitempty" xml:"apiVersion,attr,omitempty"`
+			Claimed    *bool    `json:"claimed" xml:"-"`
+			XMLClaimed int      `json:"-" xml:"claimed,attr"`
+			ID         string   `json:"machineIdentifier" xml:"machineIdentifier,attr"`
+			Version    string   `json:"version" xml:"version,attr"`
+			XMLName    xml.Name `json:"-" xml:"MediaContainer"`
+		} `json:"MediaContainer"`
 	}
-	if xml.Unmarshal(data, &identity) != nil || len(identity.ID) != 40 || (identity.Claimed != "0" && identity.Claimed != "1") || len(identity.Version) > 128 {
+	if err := json.Unmarshal(data, &document); err != nil {
+		return nil, errors.New("invalid Plex identity response")
+	}
+	identity := &document.Identity
+	if len(identity.ID) != 40 || identity.Claimed == nil || len(identity.Version) > 128 || len(identity.APIVersion) > 128 {
 		return nil, errors.New("invalid Plex identity response")
 	}
 	if strings.ContainsFunc(identity.ID, func(r rune) bool { return !strings.ContainsRune("0123456789abcdefABCDEF", r) }) {
 		return nil, errors.New("invalid Plex machine identifier")
 	}
-	identity.Size = "0"
-	// Marshal only these public identity fields.
-	return xml.Marshal(identity)
+	// PMS encodes claimed as a JSON boolean and an XML 0 or 1.
+	if *identity.Claimed {
+		identity.XMLClaimed = 1
+	}
+	xmlBody, err := xml.Marshal(identity)
+	if err != nil {
+		return nil, err
+	}
+	// PMS ends the opening tag and the document with a newline.
+	xmlBody = append(bytes.TrimSuffix(xmlBody, []byte("</MediaContainer>")), "\n</MediaContainer>\n"...)
+	jsonBody, err := json.Marshal(document)
+	if err != nil {
+		return nil, err
+	}
+	return &cachedIdentity{xml: append([]byte(xml.Header), xmlBody...), json: jsonBody}, nil
+}
+
+// identityWantsJSON chooses the identity format the way PMS does: the exact
+// application/json or application/xml entry in Accept with the highest
+// quality decides, the earlier one on a tie, and XML is the default. PMS
+// reads a quality only from a ";q=" suffix. It reports false for a quality
+// that is not a number from 0 to 1, which PMS handles in ways not worth
+// reproducing.
+func identityWantsJSON(accept string) (json, valid bool) {
+	best := -1.0
+	for entry := range strings.SplitSeq(accept, ",") {
+		quality := 1.0
+		if mediaType, q, found := strings.Cut(entry, ";q="); found {
+			entry = mediaType
+			var err error
+			quality, err = strconv.ParseFloat(strings.TrimSpace(q), 32)
+			if err != nil || !(quality >= 0 && quality <= 1) {
+				return false, false
+			}
+		}
+		entry = strings.TrimSpace(entry)
+		if (entry == "application/json" || entry == "application/xml") && quality > best {
+			best, json = quality, entry == "application/json"
+		}
+	}
+	return json, true
 }
 
 func isASCIILetterOrDigit(r rune) bool {
@@ -354,11 +412,11 @@ func (grants *sessionGrants) touch(session string, id uint64) {
 type accessGate struct {
 	next     http.Handler
 	tokens   *tokenStore
-	identity []byte
+	identity *cachedIdentity
 	grants   *sessionGrants
 }
 
-func newAccessGate(next http.Handler, tokens *tokenStore, identity []byte) *accessGate {
+func newAccessGate(next http.Handler, tokens *tokenStore, identity *cachedIdentity) *accessGate {
 	return &accessGate{next: next, tokens: tokens, identity: identity, grants: newSessionGrants()}
 }
 
@@ -409,12 +467,25 @@ func (gate *accessGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case found.class.isAuthorized():
 		gate.serveAuthorized(w, r, found)
 	case readOnly && r.URL.Path == "/identity":
+		json, valid := identityWantsJSON(r.Header.Get("Accept"))
+		if !valid {
+			gate.reject(w, r, http.StatusBadRequest, "invalid_accept")
+			return
+		}
 		recordOf(r).result = resultAnswered
 		localCORS(w, r)
-		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		w.Header().Add("Vary", "Accept")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("X-Plex-Protocol", "1.0")
+		body, contentType := gate.identity.xml, "text/xml;charset=utf-8"
+		if json {
+			body, contentType = gate.identity.json, "application/json"
+		}
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 		w.WriteHeader(http.StatusOK)
 		if r.Method == http.MethodGet {
-			w.Write(gate.identity)
+			w.Write(body)
 		}
 	case readOnly && (r.URL.Path == "/" || r.URL.Path == "/web" || r.URL.Path == "/web/" || r.URL.Path == "/web/index.html"):
 		recordOf(r).result = resultAnswered

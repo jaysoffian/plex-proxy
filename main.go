@@ -222,7 +222,7 @@ func serveProxy(ctx context.Context, options proxyOptions, access, logger *slog.
 	go tokens.watch(ctx, time.Second, logger)
 
 	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
-	check := func() ([]byte, error) { return checkUpstream(client, options.upstream, !options.logOnly) }
+	check := func() (*cachedIdentity, error) { return checkUpstream(client, options.upstream, !options.logOnly) }
 	identity, err := waitForUpstream(ctx, check, 5*time.Second, logger)
 	if ctx.Err() != nil {
 		return nil // asked to stop while still waiting for Plex

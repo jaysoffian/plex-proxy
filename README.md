@@ -108,6 +108,7 @@ Rejection reasons:
 | `no_token` | No token, and not a playback session request |
 | `unknown_token` | A token that is not in the token list |
 | `ambiguous`, `malformed` | Repeated or conflicting tokens; unparseable query string |
+| `invalid_accept` | Tokenless `/identity` request has an invalid `Accept` header |
 | `invalid_path` | Valid token, but the path is outside Plex's documented API |
 | `path_traversal` | Valid token, but the path has a `.` or `..` segment |
 | `invalid_session` | Playback start without a usable session ID |

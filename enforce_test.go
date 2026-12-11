@@ -1,14 +1,15 @@
 package main
 
 import (
-	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,7 +32,7 @@ func accessHarness(t *testing.T) (*accessGate, *atomic.Int64) {
 	}))
 	t.Cleanup(upstream.Close)
 	target, _ := url.Parse(upstream.URL)
-	gate := newAccessGate(newProxy(target, time.Second, slog.New(slog.DiscardHandler)), testTokenStore(t), []byte(`<MediaContainer machineIdentifier="cached"/>`))
+	gate := newAccessGate(newProxy(target, time.Second, slog.New(slog.DiscardHandler)), testTokenStore(t), &cachedIdentity{xml: []byte(`<MediaContainer machineIdentifier="cached"/>`)})
 	return gate, &calls
 }
 
@@ -319,15 +320,113 @@ func TestPlaybackWithTokenInQuery(t *testing.T) {
 
 func TestCachedIdentityIncludesOnlyPublicFields(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Accept") != "application/json" {
+			t.Errorf("unexpected Accept header %q", r.Header.Get("Accept"))
+		}
 		if r.URL.Path != "/identity" || r.URL.RawQuery != "" {
 			t.Error("identity fetch used an unexpected endpoint")
 		}
-		fmt.Fprintf(w, `<MediaContainer machineIdentifier="%s" claimed="1" version="1.2.3" authToken="secret"><Secret>private</Secret></MediaContainer>`, strings.Repeat("a", 40))
+		fmt.Fprintf(w, `{"MediaContainer":{"size":0,"machineIdentifier":"%s","claimed":true,"apiVersion":"1.2.5","version":"1.2.3","authToken":"secret","Secret":"private"}}`, strings.Repeat("a", 40))
 	}))
 	defer upstream.Close()
 	target, _ := url.Parse(upstream.URL)
 	data, err := cacheIdentity(&http.Client{Timeout: time.Second}, target)
-	if err != nil || bytes.Contains(data, []byte("secret")) || bytes.Contains(data, []byte("private")) || !bytes.Contains(data, []byte(`version="1.2.3"`)) {
-		t.Fatalf("unsafe cached identity: %s, %v", data, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := newAccessGate(nil, testTokenStore(t), data)
+	for _, tc := range []struct {
+		accept string
+		json   bool
+	}{
+		{"application/json", true}, {"", false}, {"*/*", false}, {"application/xml", false},
+		{"application/json, text/plain, */*", true},
+	} {
+		for _, method := range []string{"GET", "HEAD"} {
+			r := httptest.NewRequest(method, "/identity", nil)
+			r.Header.Set("Accept", tc.accept)
+			w := httptest.NewRecorder()
+			gate.ServeHTTP(w, r)
+			if w.Code != 200 || w.Header().Get("Vary") != "Accept" || strings.Contains(w.Body.String(), "secret") || strings.Contains(w.Body.String(), "private") {
+				t.Fatalf("unexpected response: %v %s", w.Header(), w.Body)
+			}
+			if tc.json != strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") {
+				t.Fatalf("Accept %q got %q", tc.accept, w.Header().Get("Content-Type"))
+			}
+			if method == "HEAD" {
+				if w.Body.Len() != 0 {
+					t.Fatal("HEAD returned body")
+				}
+			} else if tc.json {
+				var got map[string]any
+				want := map[string]any{"MediaContainer": map[string]any{"machineIdentifier": strings.Repeat("a", 40), "size": float64(0), "apiVersion": "1.2.5", "claimed": true, "version": "1.2.3"}}
+				if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || !reflect.DeepEqual(got, want) {
+					t.Fatalf("unexpected JSON identity: %s", w.Body)
+				}
+			} else if want := fmt.Sprintf("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<MediaContainer size=\"0\" apiVersion=\"1.2.5\" claimed=\"1\" machineIdentifier=\"%s\" version=\"1.2.3\">\n</MediaContainer>\n", strings.Repeat("a", 40)); w.Body.String() != want {
+				t.Fatalf("unexpected XML identity: %s", w.Body)
+			}
+		}
+	}
+}
+
+// These are the formats PMS 1.43.6 itself returned for each Accept header.
+func TestIdentityFormatMatchesPlex(t *testing.T) {
+	for accept, json := range map[string]bool{
+		"":                                  false,
+		"*/*":                               false,
+		"application/*":                     false,
+		"text/plain":                        false,
+		"text/xml":                          false,
+		"application/xml":                   false,
+		"application/json":                  true,
+		"APPLICATION/JSON":                  false,
+		"application/jsonx":                 false,
+		"xapplication/json":                 false,
+		"application/json, text/plain, */*": true,
+		"text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8": false,
+		"text/plain, application/json":                                    true,
+		"text/xml, application/json":                                      true,
+		"application/json, text/xml":                                      true,
+		"application/json, text/html":                                     true,
+		"application/json, application/xml":                               true,
+		"application/json,application/xml":                                true,
+		" application/json ,application/xml":                              true,
+		"application/xml, application/json":                               false,
+		"text/html;q=0.1,,application/json":                               true,
+		"application/json;q=0":                                            true,
+		"application/json;q=0.5":                                          true,
+		"application/json; q=0.5":                                         false,
+		"application/json;charset=utf-8":                                  false,
+		"application/json;q=0.5, */*":                                     true,
+		"application/json;q=0.5, application/xml":                         false,
+		"application/json, application/xml;q=0.1":                         true,
+		"application/json;q=0.2,application/xml;q=0.1":                    true,
+		"application/xml;q=0.5, application/json;q=0.5":                   false,
+		"application/xml;q=0.9, text/html, application/json":              true,
+		"application/json;q= 0.9 , application/xml;q=0.8":                 true,
+		"application/json;q=.5, application/xml;q=0.25":                   true,
+		"application/xml;q=0x1p0, application/json;q=0.5":                 false,
+	} {
+		if got, valid := identityWantsJSON(accept); !valid || got != json {
+			t.Errorf("Accept %q: JSON is %v, valid is %v, want %v", accept, got, valid, json)
+		}
+	}
+	// PMS accepts these, each in its own way; the proxy refuses them.
+	for _, accept := range []string{
+		"application/json;q=", "application/json;q=abc", "application/json;q=0.5;x=1", "application/json;q=1.5",
+		"application/json;q=-1", "application/json;q=inf", "application/json;q=nan", "application/json;q=1e999",
+		"text/html;q=2, application/json",
+	} {
+		if _, valid := identityWantsJSON(accept); valid {
+			t.Errorf("Accept %q was not refused", accept)
+		}
+		r := httptest.NewRequest("GET", "/identity", nil)
+		r.Header.Set("Accept", accept)
+		w := httptest.NewRecorder()
+		newAccessGate(nil, testTokenStore(t), &cachedIdentity{}).ServeHTTP(w, r)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("Accept %q: status %d, want 400", accept, w.Code)
+		}
 	}
 }

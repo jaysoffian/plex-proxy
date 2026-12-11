@@ -87,7 +87,7 @@ func TestServeProxyLifecycle(t *testing.T) {
 		case r.URL.Path == "/library/sections":
 			w.WriteHeader(int(probeStatus.Load()))
 		case r.URL.Path == "/identity":
-			fmt.Fprintf(w, `<MediaContainer machineIdentifier="%s" claimed="1" version="1.2.3"/>`, strings.Repeat("a", 40))
+			fmt.Fprintf(w, `{"MediaContainer":{"size":0,"machineIdentifier":"%s","claimed":true,"version":"1.2.3"}}`, strings.Repeat("a", 40))
 		default:
 			t.Errorf("tokenless request reached Plex: %s", r.URL.Path)
 		}
