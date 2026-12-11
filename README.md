@@ -140,6 +140,8 @@ Options:
     	Plex Media Server URL (default "http://127.0.0.1:32400")
   -user string
     	Proxy process user; required when started as root
+  -version
+    	Print the build version and exit
 ```
 
 ## License

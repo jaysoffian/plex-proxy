@@ -15,12 +15,21 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"syscall"
 	"time"
 )
 
 // errUsage marks a command-line mistake that has already been explained.
 var errUsage = errors.New("invalid usage")
+
+func buildVersion() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok || info.Main.Version == "" {
+		return "(devel)"
+	}
+	return info.Main.Version
+}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -103,6 +112,7 @@ func start(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	runDir := flags.String("run-dir", ".", "Run directory")
 	upstream := flags.String("upstream", "http://127.0.0.1:32400", "Plex Media Server URL")
 	account := flags.String("user", "", "Proxy process user; required when started as root")
+	version := flags.Bool("version", false, "Print the build version and exit")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return err
@@ -113,6 +123,10 @@ func start(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		fmt.Fprintln(stderr, "plexproxy accepts options only")
 		flags.Usage()
 		return errUsage
+	}
+	if *version {
+		_, err := fmt.Fprintln(stdout, "plexproxy", buildVersion())
+		return err
 	}
 	options.headerTimeout = plexHeaderTimeout
 	var err error
@@ -178,6 +192,7 @@ func start(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	worker.Stdout, worker.Stderr = accessOutput, errorOutput
 	worker.SysProcAttr = childAttributes(credential)
 	logger := slog.New(slog.NewTextHandler(errorOutput, nil))
+	logger.Info("starting plexproxy", "version", buildVersion())
 	fetcher := func(what string) func(context.Context) (*exec.Cmd, error) {
 		return func(ctx context.Context) (*exec.Cmd, error) {
 			owner, err := fetcherCredential(*preferences)
